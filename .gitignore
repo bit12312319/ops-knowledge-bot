@@ -38,6 +38,8 @@ debug/backend/data/
 
 # 双层记忆数据文件（精确路径，避免误伤 backend/data/topology.json）
 backend/data/checkpoints.db
+backend/data/checkpoints.db-shm
+backend/data/checkpoints.db-wal
 backend/data/conversations.db
 
 # 自动生成的测试案例（保留手写 case_*.json）

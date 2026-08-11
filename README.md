@@ -14,6 +14,20 @@
 
 ---
 
+## 演示截图
+
+<p align="center">
+  <img src="docs/screenshots/demo_rag.png" alt="历史案例 RAG 检索演示" width="100%">
+  <br/><em>Supervisor 调度 History Agent（RAG 混合检索）检索库存服务 OOM 历史案例，返回根因分析 + 影响评估 + 修复建议</em>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/demo_multiagent.png" alt="多 Agent 协作排查演示" width="100%">
+  <br/><em>多 Agent 编排：变更审查 Agent（真实 GitHub 提交记录）与历史案例 Agent 联合分析，逐轮推进排查</em>
+</p>
+
+---
+
 ## 核心架构
 
 ```mermaid
