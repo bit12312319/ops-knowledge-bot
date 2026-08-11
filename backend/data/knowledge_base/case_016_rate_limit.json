@@ -1,0 +1,20 @@
+{
+  "id": "case-016",
+  "title": "api-gateway 限流误杀正常流量",
+  "date": "2024-12-20",
+  "severity": "P1",
+  "affected_services": ["api-gateway", "payment-service"],
+  "symptoms": [
+    "部分正常用户（内部 IP 段）下单被 429 Too Many Requests 拦截",
+    "Nginx 限流日志显示 10.0.0.0/8 网段被限流",
+    "运维 dashboard 显示支付量突然下降 30%"
+  ],
+  "root_cause": "新上线的限流规则按 IP 段限流（10 req/s per /24），但内部服务间调用（payment-service 调用 order-service）同处 10.0.0.0/8 网段，高频调用触发了为外部客户端设计的限流规则",
+  "fix_steps": [
+    "将限流规则从 IP 段改为按 API Key + User ID 限流",
+    "内部服务间调用添加内部认证 header（X-Internal-Token），跳过限流",
+    "上线前在 staging 环境做限流规则回归测试",
+    "增加 429 错误率监控（>1% 时告警）"
+  ],
+  "tags": ["限流", "Nginx", "网关", "429", "内部调用"]
+}

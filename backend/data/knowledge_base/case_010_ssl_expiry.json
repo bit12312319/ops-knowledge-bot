@@ -1,0 +1,20 @@
+{
+  "id": "case-010",
+  "title": "api-gateway SSL 证书过期",
+  "date": "2025-04-01",
+  "severity": "P0",
+  "affected_services": ["api-gateway"],
+  "symptoms": [
+    "所有客户端 HTTPS 请求被拒绝",
+    "浏览器显示 NET::ERR_CERT_DATE_INVALID",
+    "Nginx 日志 SSL certificate verification failed"
+  ],
+  "root_cause": "SSL 证书于 2025-04-01 00:00 过期，证书自动续期脚本（certbot）的 cron 任务因服务器时区变更而错过执行",
+  "fix_steps": [
+    "手动执行 certbot renew 续期证书",
+    "重载 Nginx: nginx -s reload",
+    "增加证书过期前 30 天/7 天/1 天的分级告警",
+    "将 certbot cron 改为 systemd timer（不受时区影响）"
+  ],
+  "tags": ["SSL", "证书", "Nginx", "网关", "安全"]
+}

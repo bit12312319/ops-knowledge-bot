@@ -1,0 +1,20 @@
+{
+  "id": "case-004",
+  "title": "user-service 数据库连接池耗尽",
+  "date": "2025-08-10",
+  "severity": "P1",
+  "affected_services": ["user-service", "api-gateway"],
+  "symptoms": [
+    "user-service 日志大量 'Cannot get JDBC Connection'",
+    "用户登录接口超时率 80%",
+    "mysql-users 连接数达到 max_connections 上限（200）"
+  ],
+  "root_cause": "新增的批量用户推荐功能未使用连接池，每次请求新建数据库连接且未关闭，导致连接泄漏",
+  "fix_steps": [
+    "紧急重启 user-service 释放连接",
+    "修复代码：所有 DB 操作必须走连接池（HikariCP）",
+    "HikariCP 配置 maximumPoolSize=50, leakDetectionThreshold=10000",
+    "增加数据库连接数监控告警（>150 时告警）"
+  ],
+  "tags": ["连接池", "MySQL", "user-service", "数据库", "连接泄漏"]
+}

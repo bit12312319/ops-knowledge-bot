@@ -1,0 +1,11 @@
+{
+  "id": "case-024",
+  "title": "应用日志写满磁盘导致服务不可用",
+  "date": "2024-05-30",
+  "severity": "P1",
+  "affected_services": ["order-service", "payment-service"],
+  "symptoms": ["所有写操作报 No space left on device", "日志文件 80GB", "日志轮转失效"],
+  "root_cause": "logrotate 配置错误，旧日志未压缩删除，DEBUG 级别日志 3 天写满磁盘",
+  "fix_steps": ["手动清理旧日志", "修复 logrotate 配置", "日志级别调为 INFO", "磁盘使用率 >80% 告警"],
+  "tags": ["磁盘满", "日志", "logrotate", "NoSpace"]
+}

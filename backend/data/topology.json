@@ -1,0 +1,103 @@
+{
+  "description": "模拟微服务拓扑 —— 用于 Topology Agent 分析依赖关系与故障传播，服务名与 Demo 场景对齐",
+  "services": [
+    {
+      "name": "gateway",
+      "type": "gateway",
+      "depends_on": ["payment-service", "order-service", "inventory-service", "user-service"],
+      "depended_by": [],
+      "port": 8080,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "payment-service",
+      "type": "core",
+      "depends_on": ["inventory-service", "mysql-payments", "redis-cache"],
+      "depended_by": ["gateway"],
+      "port": 8081,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "inventory-service",
+      "type": "core",
+      "depends_on": ["mysql-inventory", "redis-cache"],
+      "depended_by": ["payment-service", "order-service", "warehouse-service"],
+      "port": 8083,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "order-service",
+      "type": "core",
+      "depends_on": ["inventory-service", "user-service", "mysql-orders", "redis-cache"],
+      "depended_by": ["gateway"],
+      "port": 8082,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "user-service",
+      "type": "core",
+      "depends_on": ["mysql-users", "redis-cache"],
+      "depended_by": ["gateway", "order-service"],
+      "port": 8084,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "warehouse-service",
+      "type": "core",
+      "depends_on": ["inventory-service", "mysql-warehouse"],
+      "depended_by": [],
+      "port": 8085,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "notification-service",
+      "type": "core",
+      "depends_on": ["redis-cache"],
+      "depended_by": ["order-service"],
+      "port": 8086,
+      "health_check": "/healthz"
+    },
+    {
+      "name": "mysql-users",
+      "type": "database",
+      "depends_on": [],
+      "depended_by": ["user-service"],
+      "port": 3306
+    },
+    {
+      "name": "mysql-orders",
+      "type": "database",
+      "depends_on": [],
+      "depended_by": ["order-service"],
+      "port": 3306
+    },
+    {
+      "name": "mysql-payments",
+      "type": "database",
+      "depends_on": [],
+      "depended_by": ["payment-service"],
+      "port": 3306
+    },
+    {
+      "name": "mysql-inventory",
+      "type": "database",
+      "depends_on": [],
+      "depended_by": ["inventory-service"],
+      "port": 3306
+    },
+    {
+      "name": "mysql-warehouse",
+      "type": "database",
+      "depends_on": [],
+      "depended_by": ["warehouse-service"],
+      "port": 3306
+    },
+    {
+      "name": "redis-cache",
+      "type": "cache",
+      "depends_on": [],
+      "depended_by": ["payment-service", "order-service", "inventory-service", "user-service", "notification-service"],
+      "port": 6379
+    }
+  ]
+}

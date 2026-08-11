@@ -1,0 +1,20 @@
+{
+  "id": "case-020",
+  "title": "payment-service 与 Redis 之间网络分区",
+  "date": "2024-09-10",
+  "severity": "P0",
+  "affected_services": ["payment-service", "redis-cache"],
+  "symptoms": [
+    "payment-service 缓存读超时但写正常",
+    "部分支付请求耗时异常长（10s 超时）",
+    "网络监控显示 payment 到 Redis 的丢包率 30%"
+  ],
+  "root_cause": "K8s 节点网卡故障导致间歇性丢包。NetworkPolicy 和 CNI 插件未检测到该故障，流量仍被路由到故障节点的 Redis Pod",
+  "fix_steps": [
+    "紧急将 Redis Pod 调度到正常节点: kubectl cordon <bad-node>",
+    "payment-service 增加 Redis 连接超时: connectTimeout=1s, commandTimeout=2s",
+    "接入 Redis Sentinel 自动故障转移",
+    "增加节点网络监控（丢包率 >1% 时告警）"
+  ],
+  "tags": ["网络分区", "Redis", "payment-service", "丢包", "Kubernetes", "网卡"]
+}

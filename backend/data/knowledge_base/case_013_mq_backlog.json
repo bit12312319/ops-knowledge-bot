@@ -1,0 +1,20 @@
+{
+  "id": "case-013",
+  "title": "payment-service 消息队列积压",
+  "date": "2025-02-14",
+  "severity": "P1",
+  "affected_services": ["payment-service", "order-service", "RabbitMQ"],
+  "symptoms": [
+    "RabbitMQ 队列 payment.process 积压超过 50 万条",
+    "用户支付成功后订单状态未更新（延迟 2 小时）",
+    "payment-service 消费者频繁报错后停止消费"
+  ],
+  "root_cause": "payment-service 消费者在处理消息时调用的第三方对账 API 返回格式变更，导致 JSON 解析异常。消费者未捕获该异常，触发了默认的自动重试 + 最终 reject，消息被路由到死信队列",
+  "fix_steps": [
+    "修复 JSON 解析逻辑，兼容新旧 API 格式",
+    "消费者增加全局异常捕获，避免因单个消息错误停止消费",
+    "设置死信队列监控告警（>1000 条时通知）",
+    "增加消费者并发数：concurrency=10"
+  ],
+  "tags": ["消息队列", "RabbitMQ", "payment-service", "积压", "消费者"]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "case-002",
+  "title": "payment-service CPU 飙升至 95%",
+  "date": "2025-10-15",
+  "severity": "P1",
+  "affected_services": ["payment-service", "api-gateway"],
+  "symptoms": [
+    "payment-service CPU 使用率从 30% 飙升至 95%",
+    "api-gateway 出现大量 504 超时",
+    "支付请求队列积压超过 10000 条"
+  ],
+  "root_cause": "第三方支付渠道 API 响应时间从 200ms 增加到 5s，导致 payment-service 线程池耗尽，大量请求阻塞在同步等待",
+  "fix_steps": [
+    "为第三方 API 调用增加 3s 超时限制",
+    "将同步调用改为异步消息队列",
+    "增加支付渠道健康检查，异常时自动熔断"
+  ],
+  "tags": ["CPU飙升", "payment", "线程池", "超时", "第三方API", "熔断"]
+}

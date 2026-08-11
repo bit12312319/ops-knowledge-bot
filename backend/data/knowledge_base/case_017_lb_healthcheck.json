@@ -1,0 +1,20 @@
+{
+  "id": "case-017",
+  "title": "Load Balancer 健康检查误判服务下线",
+  "date": "2024-12-01",
+  "severity": "P0",
+  "affected_services": ["api-gateway", "user-service"],
+  "symptoms": [
+    "user-service 所有实例被 LB 标记为 unhealthy",
+    "用户登录接口 100% 失败",
+    "健康检查端点 /health 返回 503"
+  ],
+  "root_cause": "user-service 的 /health 端点依赖数据库连接检查（SELECT 1）。mysql-users 临时重启时，/health 返回 503，LB 连续 3 次失败后将所有实例摘除。但 user-service 本身正常（只是 DB 不可达）",
+  "fix_steps": [
+    "将 /health 拆分为 /healthz（K8s liveness，仅检查进程存活）和 /ready（K8s readiness，检查 DB 连接）",
+    "LB 健康检查改为 /healthz（进程存活即可）",
+    "Readiness probe 失败时仅摘除单个 Pod，不摘除整个 Service",
+    "增加 LB 后端 healthy 实例数监控（<1 时立即告警）"
+  ],
+  "tags": ["负载均衡", "健康检查", "user-service", "Kubernetes", "LB"]
+}

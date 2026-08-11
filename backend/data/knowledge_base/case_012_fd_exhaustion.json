@@ -1,0 +1,20 @@
+{
+  "id": "case-012",
+  "title": "api-gateway 文件描述符耗尽",
+  "date": "2025-03-05",
+  "severity": "P0",
+  "affected_services": ["api-gateway"],
+  "symptoms": [
+    "Nginx 日志 Too many open files",
+    "api-gateway 无法接受新的 TCP 连接",
+    "所有后端服务正常但客户端请求全部被拒"
+  ],
+  "root_cause": "Nginx worker_connections 设置为 1024，但实际并发连接数超过 10000。原因是上游 user-service 响应变慢，导致大量连接处于 ESTABLISHED 状态未释放",
+  "fix_steps": [
+    "调整系统 ulimit: worker_rlimit_nofile=65535",
+    "调整 Nginx worker_connections=10000",
+    "修复上游 user-service 慢响应问题（见 case-004）",
+    "增加 Nginx 当前连接数监控（>8000 告警）"
+  ],
+  "tags": ["文件描述符", "Nginx", "连接数", "ulimit", "网关"]
+}

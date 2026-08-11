@@ -1,0 +1,11 @@
+{
+  "id": "case-023",
+  "title": "payment-service 正则表达式灾难回溯导致 CPU 飙高",
+  "date": "2024-06-20",
+  "severity": "P1",
+  "affected_services": ["payment-service"],
+  "symptoms": ["CPU 单核 100%", "支付接口响应从 50ms 涨到 3s", "线程 dump 大量线程在 Pattern.match"],
+  "root_cause": "信用卡号校验正则存在灾难性回溯，特定输入触发指数级匹配时间",
+  "fix_steps": ["重写正则为非回溯版本", "对正则匹配加 1s 超时", "静态编译 Pattern 复用"],
+  "tags": ["CPU飙升", "payment-service", "正则", "回溯", "性能"]
+}

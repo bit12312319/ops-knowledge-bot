@@ -1,0 +1,20 @@
+{
+  "id": "case-018",
+  "title": "CI/CD 部署一半失败导致线上版本不一致",
+  "date": "2024-11-15",
+  "severity": "P0",
+  "affected_services": ["order-service"],
+  "symptoms": [
+    "order-service 实例之间行为不一致：有的返回新字段，有的不返回",
+    "金丝雀发布中 50% 的 pod 运行 v2.1.0，50% 运行 v2.0.0",
+    "API 响应格式不一致导致前端解析崩溃"
+  ],
+  "root_cause": "CI pipeline 在执行滚动更新时，中间步骤（数据库迁移）失败导致 pipeline 中断。但已部署的 3 个 pod 中已有 2 个更新到 v2.1.0，剩余 1 个仍在 v2.0.0。K8s Deployment 的 rollout 策略未回滚",
+  "fix_steps": [
+    "手动回滚: kubectl rollout undo deployment/order-service",
+    "修改 CI pipeline：DB 迁移必须在部署前执行，失败则阻止部署",
+    "开启 K8s Deployment revisionHistoryLimit=5 + 自动回滚（maxUnavailable=25%）",
+    "上线后在监控面板对比各实例版本号"
+  ],
+  "tags": ["CI/CD", "部署", "回滚", "Kubernetes", "版本不一致", "order-service"]
+}

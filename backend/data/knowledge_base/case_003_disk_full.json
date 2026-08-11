@@ -1,0 +1,20 @@
+{
+  "id": "case-003",
+  "title": "mysql-orders 磁盘空间满导致写入失败",
+  "date": "2025-09-22",
+  "severity": "P1",
+  "affected_services": ["order-service", "mysql-orders"],
+  "symptoms": [
+    "order-service 大量 INSERT 报错 No space left on device",
+    "用户下单失败率 100%",
+    "mysql-orders 磁盘使用率 100%"
+  ],
+  "root_cause": "binlog 自动清理策略失效，30 天积累的 binlog 未自动删除，占满磁盘",
+  "fix_steps": [
+    "手动清理 7 天前的 binlog 文件",
+    "设置 expire_logs_days = 7",
+    "添加磁盘使用率超过 85% 的告警",
+    "扩容 MySQL 磁盘至 500GB"
+  ],
+  "tags": ["磁盘满", "MySQL", "binlog", "NoSpace", "数据库"]
+}

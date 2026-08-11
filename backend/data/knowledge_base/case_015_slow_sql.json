@@ -1,0 +1,20 @@
+{
+  "id": "case-015",
+  "title": "慢 SQL 导致 MySQL 主从延迟",
+  "date": "2025-01-10",
+  "severity": "P1",
+  "affected_services": ["order-service", "mysql-orders"],
+  "symptoms": [
+    "从库只读查询返回过期数据",
+    "SHOW SLAVE STATUS: Seconds_Behind_Master > 300s",
+    "主库 CPU 持续 90%"
+  ],
+  "root_cause": "新增的日报统计 SQL 使用 SELECT * FROM orders WHERE created_at > '...' ORDER BY id，缺少索引走了全表扫描（2000 万行），导致主库 CPU 飙升，binlog 同步延迟",
+  "fix_steps": [
+    "添加复合索引: CREATE INDEX idx_created_at_id ON orders(created_at, id)",
+    "报表查询限制时间范围（最多查询 7 天）+ 加 LIMIT",
+    "报表类查询使用只读从库（配置读写分离）",
+    "增加 MySQL 主从延迟监控（>30s 时告警）"
+  ],
+  "tags": ["慢SQL", "MySQL", "主从延迟", "索引", "数据库", "order-service"]
+}

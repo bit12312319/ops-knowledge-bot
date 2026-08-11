@@ -1,0 +1,1 @@
+{"id":"case-025","title":"warehouse-service 库存同步任务 OOM","date":"2024-05-12","severity":"P1","affected_services":["warehouse-service"],"symptoms":["定时同步任务运行时 OOM","堆 dump 显示 500 万条库存记录在内存中","同步任务执行到 60% 时崩溃"],"root_cause":"库存同步任务一次性加载全量数据到内存做比对，未使用游标分批处理","fix_steps":["改为游标分页读取，每批 1000 条","增加同步进度监控","设置 JVM -Xmx2g"],"tags":["OOM","warehouse","同步","分批","游标"]}

@@ -1,0 +1,11 @@
+{
+  "id": "case-022",
+  "title": "api-gateway 请求体过大导致 OOM",
+  "date": "2024-07-03",
+  "severity": "P1",
+  "affected_services": ["api-gateway"],
+  "symptoms": ["gateway 偶发 OOM 重启", "大文件上传接口报 413", "堆 dump 显示 byte[] 占 80%"],
+  "root_cause": "未限制请求体大小，客户端上传 500MB 文件时 gateway 将整个请求体读入内存",
+  "fix_steps": ["Nginx 层加 client_max_body_size=10m", "gateway 加请求体大小校验"],
+  "tags": ["OOM", "gateway", "上传", "请求体", "Nginx"]
+}

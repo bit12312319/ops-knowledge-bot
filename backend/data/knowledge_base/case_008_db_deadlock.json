@@ -1,0 +1,19 @@
+{
+  "id": "case-008",
+  "title": "order-service 数据库死锁",
+  "date": "2025-05-12",
+  "severity": "P1",
+  "affected_services": ["order-service", "mysql-orders"],
+  "symptoms": [
+    "下单接口偶发性超时（5% 概率）",
+    "mysql-orders 日志出现 Deadlock found when trying to get lock",
+    "事务回滚 ID 集中在库存扣减和订单创建"
+  ],
+  "root_cause": "库存扣减（UPDATE inventory）和订单创建（INSERT orders）使用了不同的加锁顺序。并发请求中，事务 A 先锁 inventory 再锁 orders，事务 B 先锁 orders 再锁 inventory，形成死锁",
+  "fix_steps": [
+    "统一加锁顺序：所有事务必须先锁 inventory 再锁 orders",
+    "减少事务持有锁的时间，将非关键逻辑移出事务",
+    "增加死锁重试机制（Spring Retry，最多 3 次）"
+  ],
+  "tags": ["死锁", "MySQL", "order-service", "事务", "数据库", "并发"]
+}

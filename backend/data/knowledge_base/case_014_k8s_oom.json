@@ -1,0 +1,20 @@
+{
+  "id": "case-014",
+  "title": "Kubernetes Pod OOMKilled 驱逐",
+  "date": "2025-01-28",
+  "severity": "P1",
+  "affected_services": ["order-service"],
+  "symptoms": [
+    "order-service Pod 频繁重启（CrashLoopBackOff）",
+    "kubectl describe pod 显示 OOMKilled",
+    "node 内存使用率 98%"
+  ],
+  "root_cause": "order-service 的 K8s resource.limits.memory 设置为 512Mi，但实际运行需要 1Gi。JVM 堆在达到 512Mi 时触发 OOMKill，而非 JVM OOM。Node 上其他 Pod 也因内存竞争受到影响",
+  "fix_steps": [
+    "将 order-service resource.limits.memory 调整为 2Gi",
+    "JVM 参数 -Xmx1g -Xms1g（限制堆内存不超过 Pod limit）",
+    "对所有 Java 服务做内存压测后设置合理的 request/limit",
+    "增加 Pod 重启次数监控（>3 次/小时时告警）"
+  ],
+  "tags": ["Kubernetes", "OOMKilled", "order-service", "资源限制", "容器", "JVM"]
+}

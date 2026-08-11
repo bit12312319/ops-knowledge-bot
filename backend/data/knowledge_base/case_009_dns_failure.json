@@ -1,0 +1,20 @@
+{
+  "id": "case-009",
+  "title": "payment-service DNS 解析失败",
+  "date": "2025-04-30",
+  "severity": "P0",
+  "affected_services": ["payment-service"],
+  "symptoms": [
+    "payment-service 无法连接到第三方支付网关",
+    "日志大量 UnknownHostException",
+    "监控显示外部 API 调用失败率 100%"
+  ],
+  "root_cause": "CoreDNS 配置被错误更新，支付网关域名的 DNS 记录丢失。运维人员手动编辑 ConfigMap 时误删了对应条目",
+  "fix_steps": [
+    "紧急恢复 CoreDNS ConfigMap 备份",
+    "对 CoreDNS 配置变更增加审批流程",
+    "关键外部域名配置使用静态 hosts 文件兜底",
+    "增加 DNS 解析成功率监控"
+  ],
+  "tags": ["DNS", "网络", "payment-service", "第三方API", "ConfigMap"]
+}

@@ -1,0 +1,59 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment（API Key，绝不上传）
+.env
+
+# Claude Code / AI 工具本地配置
+.claude/
+.agents/
+.superpowers/
+docs/superpowers/
+
+# 测试与覆盖率
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# 日志
+*.log
+
+# ChromaDB 数据
+backend/data/chroma_db/
+debug/backend/data/
+
+# 双层记忆数据文件（精确路径，避免误伤 backend/data/topology.json）
+backend/data/checkpoints.db
+backend/data/conversations.db
+
+# 自动生成的测试案例（保留手写 case_*.json）
+backend/data/knowledge_base/gen_*.json
+
+# debug 目录生成的报告（脚本本身保留）
+debug/eval_report.json
+
+# 个人面试准备材料
+docs/面试问答整理.md
+docs/面试问答-架构设计.md
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# OS
+.DS_Store
+Thumbs.db

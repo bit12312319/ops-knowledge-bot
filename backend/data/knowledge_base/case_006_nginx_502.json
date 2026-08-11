@@ -1,0 +1,20 @@
+{
+  "id": "case-006",
+  "title": "api-gateway Nginx 502 Bad Gateway",
+  "date": "2025-06-25",
+  "severity": "P1",
+  "affected_services": ["api-gateway", "user-service", "order-service"],
+  "symptoms": [
+    "客户端大量 502 Bad Gateway",
+    "Nginx error.log: 'upstream prematurely closed connection'",
+    "user-service 健康检查超时"
+  ],
+  "root_cause": "user-service 因 OOM 频繁重启，Nginx upstream 在重启期间无法连接，且 proxy_read_timeout 设置过短（5s）",
+  "fix_steps": [
+    "增加 Nginx upstream 重试次数 proxy_next_upstream_tries=3",
+    "proxy_read_timeout 调整为 30s",
+    "修复 user-service 内存泄漏（见 case-007）",
+    "增加 Nginx 502 告警通知"
+  ],
+  "tags": ["Nginx", "502", "网关", "upstream", "超时", "健康检查"]
+}

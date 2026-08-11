@@ -1,0 +1,20 @@
+{
+  "id": "case-005",
+  "title": "redis-cache 缓存雪崩导致数据库被打垮",
+  "date": "2025-07-18",
+  "severity": "P0",
+  "affected_services": ["order-service", "payment-service", "user-service", "redis-cache", "mysql-orders"],
+  "symptoms": [
+    "order-service 响应时间从 50ms 飙升至 10s",
+    "mysql-orders CPU 100%，大量慢查询",
+    "redis-cache 连接被拒绝（流量瞬间涌入）"
+  ],
+  "root_cause": "Redis 集群中 3 个节点同时因内存策略淘汰了大量热点 key，所有请求穿透到 MySQL，瞬时 QPS 达到 MySQL 承载上限的 5 倍",
+  "fix_steps": [
+    "紧急扩容 Redis 集群，增加内存",
+    "缓存 key 设置随机过期时间（TTL + random(0-600s)），避免集中失效",
+    "接入 Hystrix/Sentinel 限流降级",
+    "对热点数据做本地缓存（Caffeine）作为二级缓存"
+  ],
+  "tags": ["缓存雪崩", "Redis", "MySQL", "数据库", "高并发", "限流"]
+}

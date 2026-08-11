@@ -1,0 +1,20 @@
+{
+  "id": "case-011",
+  "title": "order-service 线程池耗尽",
+  "date": "2025-03-20",
+  "severity": "P1",
+  "affected_services": ["order-service", "api-gateway"],
+  "symptoms": [
+    "order-service 拒绝新请求: RejectedExecutionException",
+    "api-gateway 出现大量 503 Service Unavailable",
+    "Tomcat 线程池 activeCount 达到最大值 200"
+  ],
+  "root_cause": "双十一大促流量远超预期，Tomcat 默认线程池 maxThreads=200 不足以处理 5 倍于平时的 QPS，且 Spring Boot 未配置请求队列缓冲",
+  "fix_steps": [
+    "紧急扩容 order-service 实例从 2 个到 10 个",
+    "调整 Tomcat server.tomcat.max-threads=500",
+    "增加 accept-count=200（请求队列缓冲）",
+    "接入 K8s HPA 自动弹性伸缩（基于 CPU + QPS 指标）"
+  ],
+  "tags": ["线程池", "Tomcat", "order-service", "高并发", "扩容", "HPA"]
+}

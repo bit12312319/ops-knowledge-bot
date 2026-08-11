@@ -1,0 +1,20 @@
+{
+  "id": "case-007",
+  "title": "user-service 内存泄漏导致 OOM",
+  "date": "2025-06-24",
+  "severity": "P1",
+  "affected_services": ["user-service", "api-gateway"],
+  "symptoms": [
+    "user-service 内存使用率持续上升，6 小时内从 40% 到 99%",
+    "JVM Full GC 频繁但无法回收内存",
+    "最终 OOM Kill，服务重启"
+  ],
+  "root_cause": "用户画像缓存使用 ThreadLocal 存储大数据对象，但线程复用时未清理 ThreadLocal，导致内存泄漏。每次请求积累 ~1MB 数据，QPS 500 下 6 小时泄漏 10GB",
+  "fix_steps": [
+    "在每个请求 finally 块中清理 ThreadLocal: threadLocal.remove()",
+    "将用户画像缓存改为 Redis 集中缓存",
+    "增加 JVM heap 使用率告警（>80% 通知）",
+    "接入 APM（如 SkyWalking）监控 JVM 指标"
+  ],
+  "tags": ["内存泄漏", "OOM", "ThreadLocal", "Java", "user-service", "JVM"]
+}

@@ -1,0 +1,72 @@
+"""工厂模块：统一管理 LLM、Embedding、Retriever 等实例的创建"""
+
+import asyncio
+import json
+from langchain_openai import ChatOpenAI
+from langchain_core.messages import ToolMessage
+from backend.config import settings
+
+_llm_semaphore = asyncio.Semaphore(3)
+
+# ============================================================================
+# LLM 实例 —— 模块加载时创建，其他文件直接 import 使用
+# ChatOpenAI 是无状态的配置容器，创建一次全局复用
+# ============================================================================
+
+worker_llm = ChatOpenAI(           # Worker Agent 调用（temperature=0.1）
+    model=settings.llm_model,
+    api_key=settings.llm_api_key,
+    base_url=settings.llm_base_url,
+    temperature=0.1,
+)
+
+classification_llm = ChatOpenAI(   # 记忆抽取（会话关键事实 / 摘要更新，temperature=0，确定性输出）
+    model=settings.llm_model,
+    api_key=settings.llm_api_key,
+    base_url=settings.llm_base_url,
+    temperature=0,
+)
+
+decision_llm = ChatOpenAI(         # Supervisor ReAct 决策（deepseek-chat，支持 structured output）
+    model="deepseek-chat",
+    api_key=settings.llm_api_key,
+    base_url=settings.llm_base_url,
+    temperature=0,
+)
+
+
+async def execute_tool_calls(llm, tools: list, messages: list) -> str:
+    """通用 Function Calling 执行器：绑定工具 → LLM 调用 → 执行工具 → 循环直到 LLM 不再请求工具调用
+
+    所有使用 Function Calling 的 Worker 共用此函数，避免重复编写 tool_calls 循环。
+    支持多轮工具调用，最大 5 轮避免无限循环。
+    """
+    async with _llm_semaphore:
+        llm_with_tools = llm.bind_tools(tools)
+        tool_map = {t.name: t for t in tools}
+
+        for _round in range(3):
+            response = await llm_with_tools.ainvoke(messages)
+            messages = messages + [response]
+
+            if not response.tool_calls:
+                return response.content
+
+            tool_messages = []
+            for tool_call in response.tool_calls:
+                tool = tool_map.get(tool_call["name"])
+                if tool is None:
+                    result = json.dumps({"error": f"Unknown tool: {tool_call['name']}"}, ensure_ascii=False)
+                else:
+                    try:
+                        result = await tool.ainvoke(tool_call["args"])
+                    except Exception as e:
+                        result = json.dumps({"error": str(e)}, ensure_ascii=False)
+                tool_messages.append(ToolMessage(
+                    content=str(result)[:4000],
+                    tool_call_id=tool_call["id"],
+                ))
+            messages = messages + tool_messages
+
+        # Max rounds exceeded, return last response
+        return messages[-1].content if hasattr(messages[-1], 'content') else str(messages[-1])

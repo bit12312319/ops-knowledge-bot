@@ -1,0 +1,11 @@
+{
+  "id": "case-021",
+  "title": "order-service 大促期间 OOM",
+  "date": "2024-08-15",
+  "severity": "P0",
+  "affected_services": ["order-service", "mysql-orders"],
+  "symptoms": ["order-service 内存持续增长后 OOM", "Full GC 频繁", "下单成功率降到 60%"],
+  "root_cause": "大促流量下订单缓存未设上限，HashMap 无限增长导致堆内存耗尽",
+  "fix_steps": ["缓存改用 Caffeine 并设 maximumSize=10000", "增加 JVM 堆内存监控"],
+  "tags": ["OOM", "order-service", "大促", "缓存", "Java"]
+}

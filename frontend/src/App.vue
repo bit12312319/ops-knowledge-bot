@@ -1,0 +1,241 @@
+<template>
+  <div class="app-container">
+    <!-- 顶部 Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <h1>运维知识库助手</h1>
+        <span class="header-subtitle">Supervisor Multi-Agent System</span>
+      </div>
+      <div class="header-right">
+        <el-tag :type="statusType" size="small">{{ statusText }}</el-tag>
+      </div>
+    </header>
+
+    <!-- 主体区域 -->
+    <div class="app-main">
+      <!-- 左侧：会话列表 -->
+      <Sidebar
+        :conversations="conversations"
+        :activeId="activeId"
+        @create="handleCreate"
+        @switch="handleSwitch"
+        @remove="handleRemove"
+      />
+
+      <!-- 中间：聊天窗口 -->
+      <div class="chat-panel">
+        <ChatWindow
+          :messages="currentMessages"
+          :loading="currentSession?.isRunning"
+          :readonly="isHistoryView"
+          @send="handleSend"
+        />
+      </div>
+
+      <!-- 右侧：Agent Trace 面板 -->
+      <div v-if="tracePanelVisible" class="trace-panel">
+        <AgentTrace
+          :workers="currentSession?.workers || []"
+          :finalAnswer="currentSession?.finalAnswer || ''"
+          :degradedWorkers="currentSession?.degradedWorkers || []"
+        />
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import ChatWindow from './components/ChatWindow.vue'
+import Sidebar from './components/Sidebar.vue'
+import AgentTrace from './components/AgentTrace.vue'
+import { chatStream } from './api/chat.js'
+import { useConversations } from './composables/useConversations.js'
+
+const {
+  conversations,
+  activeId,
+  ensureSession,
+  refreshList,
+  create,
+  switchTo,
+  remove,
+  appendUser,
+  appendAssistant,
+  current,
+} = useConversations()
+
+const tracePanelVisible = ref(true)
+
+const currentSession = computed(() => current())
+const currentMessages = computed(() => currentSession.value?.messages || [])
+
+// 历史只读：本实现"切换即激活"，没有独立的只读历史视图。
+// 输入框始终可用（生成中由 ChatWindow 的 loading 禁用），避免回复完成后被锁死无法追问。
+const isHistoryView = computed(() => false)
+
+// 服务状态
+const statusText = computed(() => currentSession.value?.isRunning ? '诊断中...' : '就绪')
+const statusType = computed(() => currentSession.value?.isRunning ? 'warning' : 'success')
+
+onMounted(async () => {
+  await refreshList()
+  // 有历史会话 → 自动切到最近一个；否则新建一个
+  if (conversations.value.length) {
+    await switchTo(conversations.value[0].id)
+  } else {
+    handleCreate()
+  }
+})
+
+function handleCreate() {
+  create()
+}
+
+async function handleSwitch(id) {
+  await switchTo(id)
+}
+
+async function handleRemove(id) {
+  await remove(id)
+  if (conversations.value.length && !activeId.value) {
+    await switchTo(conversations.value[0].id)
+  }
+  await refreshList()
+}
+
+function handleSend(query) {
+  const session = currentSession.value
+  if (!query.trim() || !activeId.value || session?.isRunning) return
+
+  // 添加用户消息
+  appendUser(query)
+
+  // 重置状态
+  const s = ensureSession(activeId.value)
+  s.workers = []
+  s.finalAnswer = ''
+  s.degradedWorkers = []
+  s.isRunning = true
+  let currentRoundReasoning = ''
+
+  // SSE 流式请求
+  chatStream(query, activeId.value, {
+    onStart(data) {
+      // 后端兜底回传 conversation_id 时，若本地无 id 则采用（本实现前端权威，一般不会发生）
+      console.log('诊断开始:', data.query, '会话:', data.conversation_id)
+    },
+    onRoundStart(data) {
+      console.log('Round', data.round, '开始')
+    },
+    onRoundEnd(data) {
+      currentRoundReasoning = data.reasoning || ''
+    },
+    onWorkerStart(data) {
+      s.workers.push({
+        name: data.name,
+        status: 'running',
+        output: '',
+        startTime: new Date(),
+        round: data.round ?? 0,
+        instruction: data.instruction || '',
+        roundReasoning: currentRoundReasoning,
+      })
+      currentRoundReasoning = ''
+    },
+    onWorkerDone(data) {
+      // 更新对应 Worker 的状态（名字 + 轮次双重匹配，避免跨轮同名 Worker 对错号）
+      const round = data.round ?? 0
+      const worker = s.workers.find(w => w.name === data.name && (w.round ?? 0) === round)
+      if (worker) {
+        worker.status = 'done'
+        worker.output = data.output || ''
+        worker.resultKey = data.result_key
+        worker.endTime = new Date()
+      }
+    },
+    onFinalAnswer(data) {
+      s.finalAnswer = data.content
+      s.degradedWorkers = data.degraded_workers || []
+
+      appendAssistant(data.content, {
+        workers: [...s.workers],
+        degradedWorkers: data.degraded_workers,
+      })
+      s.isRunning = false
+      // 完成后刷新侧边栏（标题/摘要由后端更新）
+      refreshList()
+    },
+    onError(data) {
+      appendAssistant(`❌ 诊断过程出错：${data.message}`, { error: true })
+      s.isRunning = false
+    },
+    onEnd() {
+      // 确保 loading 状态结束
+      const cur = currentSession.value
+      if (cur?.isRunning) {
+        cur.isRunning = false
+      }
+    },
+  })
+}
+</script>
+
+<style scoped>
+.app-container {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #f5f7fa;
+}
+
+.app-header {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: #fff;
+  border-bottom: 1px solid #e4e7ed;
+  flex-shrink: 0;
+}
+
+.header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.header-left h1 {
+  font-size: 18px;
+  font-weight: 600;
+  color: #303133;
+  margin: 0;
+}
+
+.header-subtitle {
+  font-size: 12px;
+  color: #909399;
+}
+
+.app-main {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+.chat-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.trace-panel {
+  width: 380px;
+  flex-shrink: 0;
+  border-left: 1px solid #e4e7ed;
+  background: #fff;
+  overflow-y: auto;
+}
+</style>

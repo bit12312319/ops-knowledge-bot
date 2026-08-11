@@ -1,0 +1,22 @@
+{
+  "id": "case-001",
+  "title": "inventory-service 全量加载导致 OOM",
+  "date": "2025-11-03",
+  "severity": "P0",
+  "affected_services": ["inventory-service", "payment-service", "order-service"],
+  "symptoms": [
+    "支付系统 p99 延迟飙升至 5 秒",
+    "inventory-service 频繁 Full GC",
+    "Java heap OOM 错误大量出现",
+    "/api/inventory/check-stock 接口超时"
+  ],
+  "root_cause": "commit abc123 将库存查询从分页改为全量加载到内存，单次查询加载 50 万条库存记录，导致 Java heap 耗尽",
+  "fix_steps": [
+    "立即回滚 commit abc123，恢复分页查询方案",
+    "增加 JVM heap dump 监控告警",
+    "对 inventory 查询添加 LIMIT 保护",
+    "Code Review 规则：涉及查询逻辑变更必须评估数据量"
+  ],
+  "tags": ["OOM", "inventory", "全量查询", "内存", "Java", "部署回滚"],
+  "lessons_learned": "数据量不可控的查询必须使用分页，代码审查时需评估生产环境数据规模"
+}
