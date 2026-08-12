@@ -15,17 +15,39 @@ class WorkerAssignment(BaseModel):
 
 class SupervisorDecision(BaseModel):
     """Supervisor LLM 的结构化决策输出"""
-    next_action: str = Field(description="下一步：call_workers（继续调 Worker）或 summarize（汇总输出）")
-    workers: list[WorkerAssignment] = Field(default_factory=list, description="本轮要调用的 Worker 列表")
-    reasoning: str = Field(description="决策理由，用于日志和前端面板展示")
-    key_findings: OptPydantic[str] = Field(default=None, description="本轮发现的关键信息摘要")
+    next_action: str = Field(
+        description="下一步：call_workers（继续调 Worker）  或 summarize（汇总输出）"
+    )
+    workers: list[WorkerAssignment] = Field(
+        default_factory=list,
+        description="本轮要调用的 Worker 列表（next_action=call_workers 时必填）"
+    )
+    reasoning: str = Field(
+        description="决策理由，用于日志和前端面板展示"
+    )
+    key_findings: OptPydantic[str] = Field(
+        default=None,
+        description="本轮发现的关键信息摘要（anomaly_time_range、fault_service 等）"
+    )
 
 
 class SignalExtraction(BaseModel):
-    """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号。"""
-    fault_service: OptPydantic[str] = Field(default=None, description="故障服务名，如 inventory-service")
-    anomaly_time_range: OptPydantic[str] = Field(default=None, description="异常时间窗口，如 02:03-02:08")
-    change_time_window: OptPydantic[str] = Field(default=None, description="变更时间窗口")
+    """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号。
+
+    对应 State 中三个信号字段：fault_service / anomaly_time_range / change_time_window。
+    """
+    fault_service: OptPydantic[str] = Field(
+        default=None,
+        description="故障服务名，如 inventory-service。无明确证据则留空。",
+    )
+    anomaly_time_range: OptPydantic[str] = Field(
+        default=None,
+        description="异常时间窗口，如 02:03-02:08。无明确时间范围则留空。",
+    )
+    change_time_window: OptPydantic[str] = Field(
+        default=None,
+        description="变更时间窗口。无明确范围则留空。",
+    )
 
 
 # 新查询开始的重置哨兵：main.py 传 -1 触发 _max_round 把 round 归 0
