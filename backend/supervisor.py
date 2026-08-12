@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from typing import Optional as OptPydantic
 
 
+#单个woker的调度指令
 class WorkerAssignment(BaseModel):
     """单个 Worker 调度指令"""
     worker_type: str = Field(
@@ -39,11 +40,11 @@ class WorkerAssignment(BaseModel):
         description="给该 Worker 的具体查询指令，含时间窗口、服务名等上下文"
     )
 
-
+#supervisor的决策输出
 class SupervisorDecision(BaseModel):
     """Supervisor LLM 的结构化决策输出"""
     next_action: str = Field(
-        description="下一步：call_workers（继续调 Worker）或 summarize（汇总输出）"
+        description="下一步：call_workers（继续调 Worker）  或 summarize（汇总输出）"
     )
     workers: list[WorkerAssignment] = Field(
         default_factory=list,
@@ -57,7 +58,7 @@ class SupervisorDecision(BaseModel):
         description="本轮发现的关键信息摘要（anomaly_time_range、fault_service 等）"
     )
 
-
+#跨agent的信号提取
 class SignalExtraction(BaseModel):
     """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号。
 
@@ -356,18 +357,13 @@ async def memory_extract_node(state: SupervisorState) -> dict:
         title = (user_query[:20] + ("…" if len(user_query) > 20 else ""))
 
     for fact in key_facts:
-        await asyncio.to_thread(add_memory, conversation_id, fact, _now_iso())
+        await asyncio.to_thread(add_memory, conversation_id, fact, datetime.now(timezone.utc).isoformat())
     await async_upsert_conversation(conversation_id, title=title, summary=updated_summary)
     await async_add_message(conversation_id, "user", user_query, round_data)
     await async_add_message(conversation_id, "assistant", final_answer, round_data)
 
     logger.info("会话 %s 记忆抽取完成: %d 条事实, 摘要 %d 字", conversation_id, len(key_facts), len(updated_summary))
     return {"conversation_summary": updated_summary}
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
 
 # ============================================================================
 # Supervisor ReAct Router —— LLM 决策节点
@@ -411,21 +407,6 @@ SUPERVISOR_ROUTER_PROMPT = """你是一名运维诊断调度专家。根据用�
 {round_history}
 
 ## 请输出下一步决策"""
-
-
-def _build_signal_context(state: dict) -> str:
-    """把已确认的跨 Agent 信号拼成上下文块，注入 router prompt 缩小下一轮查询范围。
-
-    与 signal_extract_node 配套：提取节点负责"填"，这里负责"读"。
-    """
-    parts = []
-    if state.get("fault_service"):
-        parts.append(f"- 故障服务: {state['fault_service']}")
-    if state.get("anomaly_time_range"):
-        parts.append(f"- 异常时间窗口: {state['anomaly_time_range']}")
-    if state.get("change_time_window"):
-        parts.append(f"- 变更时间窗口: {state['change_time_window']}")
-    return "\n".join(parts)
 
 
 def build_supervisor_prompt(
@@ -478,18 +459,14 @@ DEFAULT_ROUND0_WORKERS = [
     WorkerAssignment(worker_type="metrics", instruction="查询系统核心指标：CPU、内存、p99 延迟、错误率，找出异常高值或突刺。"),
     WorkerAssignment(worker_type="logs", instruction="查询近期日志中的 ERROR/异常/警告，提取高频错误堆栈。"),
     WorkerAssignment(worker_type="history", instruction="检索与本问题相关的历史事故案例作为参考。"),
-]
-
-
-def _looks_like_ops_query(query: str) -> bool:
-    """关键词粗判是否为运维类问题（规则兜底用，不追求精确）。"""
-    q = (query or "").lower()
-    return any(kw in q for kw in OPS_QUERY_KEYWORDS)
+    ]
 
 
 def _fallback_decision(user_query: str, current_round: int, reason: str) -> SupervisorDecision:
     """规则兜底决策：运维类问题 Round 0 派发默认 Worker，其余走汇总。"""
-    if current_round == 0 and _looks_like_ops_query(user_query):
+    q = (user_query or "").lower()
+    is_ops = any(kw in q for kw in OPS_QUERY_KEYWORDS)
+    if current_round == 0 and is_ops:
         return SupervisorDecision(
             next_action="call_workers",
             workers=DEFAULT_ROUND0_WORKERS,
@@ -500,23 +477,6 @@ def _fallback_decision(user_query: str, current_round: int, reason: str) -> Supe
         workers=[],
         reasoning=f"规则兜底：{reason}",
     )
-
-
-def _has_dispatched_workers(state: dict) -> bool:
-    """当前查询是否已有 Worker 被派发。
-
-    用 *_available 标记判断（Worker 成功执行后置 True）。它们是普通通道，
-    每次查询初始状态都重置为 False，是最可靠的"本轮是否已干活"信号——
-    不受 checkpointer 跨查询残留（round/round_results）影响。
-    """
-    for key in (
-        "metrics_available", "logs_available", "trace_available",
-        "change_available", "history_available", "topology_available",
-    ):
-        if state.get(key):
-            return True
-    return False
-
 
 async def supervisor_router_node(state: SupervisorState) -> dict:
     """Supervisor 决策节点 —— LLM 决定下一轮调哪些 Worker 或进入汇总。
@@ -536,11 +496,21 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
     current_round = state.get("round", 0)
     user_query = state.get("user_query", "")
     # 本轮尚未派发任何 Worker 时，round_results 里只有上个查询的残留，不喂给 LLM
-    has_work = _has_dispatched_workers(state)
+    has_work = any(state.get(k) for k in (
+        "metrics_available", "logs_available", "trace_available",
+        "change_available", "history_available", "topology_available",
+    ))
     round_history = [] if not has_work else (state.get("round_results") or [])
 
     context_block = build_context_block(state)
-    signal_context = _build_signal_context(state)
+    signal_parts = []
+    if state.get("fault_service"):
+        signal_parts.append(f"- 故障服务: {state['fault_service']}")
+    if state.get("anomaly_time_range"):
+        signal_parts.append(f"- 异常时间窗口: {state['anomaly_time_range']}")
+    if state.get("change_time_window"):
+        signal_parts.append(f"- 变更时间窗口: {state['change_time_window']}")
+    signal_context = "\n".join(signal_parts)
     prompt = build_supervisor_prompt(user_query, list(round_history), current_round, context_block, signal_context)
 
     # 重试：结构化输出偶发失败（API 限流 / 5xx / 返回格式校验失败）
@@ -565,7 +535,7 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
     elif (
         decision.next_action == "summarize"
         and not has_work
-        and _looks_like_ops_query(user_query)
+        and any(kw in (user_query or "").lower() for kw in OPS_QUERY_KEYWORDS)
     ):
         logger.warning("本轮无任何 Worker 即 summarize，按规则兜底派发默认 Worker")
         decision = _fallback_decision(user_query, current_round, "LLM 在本轮无 Worker 数据时误判为汇总")
