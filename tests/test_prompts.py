@@ -1,7 +1,5 @@
 """prompts.py 契约测试：11 个常量可导入、占位符完整、模板可格式化。"""
 
-import pytest
-
 import backend.prompts as prompts
 
 CONSTANTS = [

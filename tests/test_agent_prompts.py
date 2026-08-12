@@ -17,6 +17,6 @@ def test_agent_system_prompts_bound_to_prompts_module():
         "history": HISTORY_SYSTEM_PROMPT,
     }
     for wtype, prompt in expected.items():
-        assert WORKER_REGISTRY[wtype].system_prompt == prompt, (
-            f"{wtype} 的 system_prompt 与 prompts.py 不一致"
+        assert WORKER_REGISTRY[wtype].system_prompt is prompt, (
+            f"{wtype} 的 system_prompt 必须引用 prompts.py 常量（不能内嵌）"
         )

@@ -228,7 +228,7 @@ DEFAULT_ROUND0_WORKERS = [
     WorkerAssignment(worker_type="metrics", instruction="查询系统核心指标：CPU、内存、p99 延迟、错误率，找出异常高值或突刺。"),
     WorkerAssignment(worker_type="logs", instruction="查询近期日志中的 ERROR/异常/警告，提取高频错误堆栈。"),
     WorkerAssignment(worker_type="history", instruction="检索与本问题相关的历史事故案例作为参考。"),
-    ]
+]
 
 
 def _fallback_decision(user_query: str, current_round: int, reason: str) -> SupervisorDecision:
