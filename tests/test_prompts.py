@@ -1,0 +1,40 @@
+"""prompts.py 契约测试：11 个常量可导入、占位符完整、模板可格式化。"""
+
+import pytest
+
+import backend.prompts as prompts
+
+CONSTANTS = [
+    "SUMMARY_PROMPT", "SUPERVISOR_ROUTER_PROMPT", "SIGNAL_EXTRACT_PROMPT",
+    "EXTRACT_PROMPT", "METRICS_SYSTEM_PROMPT", "LOGS_SYSTEM_PROMPT",
+    "TRACE_SYSTEM_PROMPT", "CHANGE_SYSTEM_PROMPT", "TOPOLOGY_SYSTEM_PROMPT",
+    "HISTORY_SYSTEM_PROMPT", "HISTORY_REWRITE_PROMPT",
+]
+
+
+def test_all_prompt_constants_present_and_nonempty():
+    for name in CONSTANTS:
+        assert hasattr(prompts, name), f"缺少常量 {name}"
+        assert str(getattr(prompts, name)).strip(), f"{name} 为空"
+
+
+def test_router_prompt_placeholders_format_ok():
+    text = prompts.SUPERVISOR_ROUTER_PROMPT
+    for ph in ("{round}", "{user_query}", "{round_history}"):
+        assert ph in text, f"缺少占位符 {ph}"
+    # 占位符齐全，格式化不抛 KeyError
+    prompts.SUPERVISOR_ROUTER_PROMPT.format(round=0, user_query="q", round_history="h")
+
+
+def test_extract_prompt_placeholders_format_ok():
+    text = prompts.EXTRACT_PROMPT
+    for ph in ("{old_summary}", "{user_query}", "{final_answer}"):
+        assert ph in text, f"缺少占位符 {ph}"
+    prompts.EXTRACT_PROMPT.format(old_summary="s", user_query="q", final_answer="a")
+
+
+def test_extract_memory_uses_central_prompt():
+    """extract.py 必须引用 prompts.py 的同一份常量，不允许再有一份内嵌副本。"""
+    from backend.memory.extract import EXTRACT_PROMPT as extract_copy
+
+    assert extract_copy is prompts.EXTRACT_PROMPT
