@@ -1,0 +1,83 @@
+"""Supervisor 数据层 —— State Schema + 结构化决策 Pydantic 模型 + Reducer。"""
+
+from typing import TypedDict, Annotated, List, Optional
+from typing import Optional as OptPydantic
+from langgraph.graph.message import add_messages
+from langchain_core.messages import BaseMessage
+from pydantic import BaseModel, Field
+
+
+class WorkerAssignment(BaseModel):
+    """单个 Worker 调度指令"""
+    worker_type: str = Field(description="Worker 类型：metrics | logs | trace | change | history | topology")
+    instruction: str = Field(description="给该 Worker 的具体查询指令，含时间窗口、服务名等上下文")
+
+
+class SupervisorDecision(BaseModel):
+    """Supervisor LLM 的结构化决策输出"""
+    next_action: str = Field(description="下一步：call_workers（继续调 Worker）或 summarize（汇总输出）")
+    workers: list[WorkerAssignment] = Field(default_factory=list, description="本轮要调用的 Worker 列表")
+    reasoning: str = Field(description="决策理由，用于日志和前端面板展示")
+    key_findings: OptPydantic[str] = Field(default=None, description="本轮发现的关键信息摘要")
+
+
+class SignalExtraction(BaseModel):
+    """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号。"""
+    fault_service: OptPydantic[str] = Field(default=None, description="故障服务名，如 inventory-service")
+    anomaly_time_range: OptPydantic[str] = Field(default=None, description="异常时间窗口，如 02:03-02:08")
+    change_time_window: OptPydantic[str] = Field(default=None, description="变更时间窗口")
+
+
+# 新查询开始的重置哨兵：main.py 传 -1 触发 _max_round 把 round 归 0
+_ROUND_RESET = -1
+
+
+def _max_round(a: int, b: int) -> int:
+    """round 的 max reducer；b 为 _ROUND_RESET(-1) 时表示新查询开始，强制归 0。"""
+    if b == _ROUND_RESET:
+        return 0
+    return max(a or 0, b or 0)
+
+
+def _add_round_results(current: list | None, new: list | None) -> list:
+    """round_results 的累积 reducer；new 为 None 表示新查询开始，重置为 []。"""
+    if new is None:
+        return []
+    return (current or []) + (new or [])
+
+
+def _add_degraded_workers(current: list | None, new: list | None) -> list:
+    """degraded_workers 的累积 reducer；new 为 None 重置，顺便去重。"""
+    if new is None:
+        return []
+    return list(dict.fromkeys((current or []) + (new or [])))
+
+
+class SupervisorState(TypedDict):
+    messages: Annotated[List[BaseMessage], add_messages]
+    user_query: str
+    conversation_id: Optional[str]
+    conversation_summary: Optional[str]
+    recalled_memories: Optional[list]
+    worker_type: Optional[str]
+    metrics_result: Optional[str]
+    logs_result: Optional[str]
+    trace_result: Optional[str]
+    change_result: Optional[str]
+    history_result: Optional[str]
+    topology_result: Optional[str]
+    metrics_available: bool
+    logs_available: bool
+    trace_available: bool
+    change_available: bool
+    history_available: bool
+    topology_available: bool
+    final_answer: Optional[str]
+    degraded_workers: Annotated[list, _add_degraded_workers]
+    anomaly_time_range: Optional[str] # 异常时间窗口 从指标或者日志woker里面抽取 让路由读  不用把全天的时间翻一遍 什么时候出的事
+    fault_service: Optional[str]      # 故障服务名 从链路或日志的服务名里面抽取 哪个服务出的事情
+    change_time_window: Optional[str] #代码变更时间窗口 那段时间有人改过代码吗
+    round: Annotated[int, _max_round]                   # 当前轮次；max reducer 防并行写冲突，-1 哨兵重置
+    round_results: Annotated[list, _add_round_results]  # 累积结果摘要（None 哨兵重置）
+    supervisor_decision: Optional[dict]
+    instruction: Optional[str]
