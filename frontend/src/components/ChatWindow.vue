@@ -6,7 +6,7 @@
         v-for="(msg, idx) in messages"
         :key="idx"
         :message="msg"
-        :correctable="msg.role === 'assistant'"
+        :correctable="isDiagnostic(msg)"
         @correct="(content) => $emit('correct', content)"
       />
 
@@ -73,6 +73,12 @@ function handleSend() {
   if (!text || props.loading) return
   emit('send', text)
   inputText.value = ''
+}
+
+// 只有"诊断报告"（含 ## 根因分析 段落的助手消息）可纠错；
+// 错误提示、审批结果等非诊断消息不展示纠错按钮
+function isDiagnostic(msg) {
+  return msg.role === 'assistant' && !msg.error && typeof msg.content === 'string' && msg.content.includes('## 根因分析')
 }
 
 // 自动滚动到底部

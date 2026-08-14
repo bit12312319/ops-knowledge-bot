@@ -54,7 +54,7 @@
     <el-input v-model="correctionText" type="textarea" :rows="5" placeholder="输入纠正后的根因结论..." />
     <template #footer>
       <el-button @click="correctionDialog = false">取消</el-button>
-      <el-button type="primary" :loading="false" @click="handleSubmitCorrection">
+      <el-button type="primary" :loading="correctionSubmitting" @click="handleSubmitCorrection">
         {{ correctionDone ? '✓ 已写入长期记忆' : '提交纠错' }}
       </el-button>
     </template>
@@ -63,6 +63,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import ChatWindow from './components/ChatWindow.vue'
 import Sidebar from './components/Sidebar.vue'
 import AgentTrace from './components/AgentTrace.vue'
@@ -245,9 +246,11 @@ const correctionDialog = ref(false)
 const correctionOriginal = ref('')
 const correctionText = ref('')
 const correctionDone = ref(false)
+const correctionSubmitting = ref(false)
 
 function handleCorrect(content) {
-  correctionOriginal.value = content
+  // original 只存提取出的"根因分析"段落，不存整篇报告——写入记忆的"（纠正前：...）"才有对比意义
+  correctionOriginal.value = extractRootCause(content)
   correctionText.value = extractRootCause(content)
   correctionDone.value = false
   correctionDialog.value = true
@@ -260,15 +263,25 @@ function extractRootCause(content) {
 }
 
 async function handleSubmitCorrection() {
+  // 双击/重复提交守卫
+  if (correctionSubmitting.value) return
   const text = correctionText.value.trim()
   if (!text || !activeId.value) return
+  correctionSubmitting.value = true
   try {
-    await submitCorrection(activeId.value, text, correctionOriginal.value)
+    const res = await submitCorrection(activeId.value, text, correctionOriginal.value)
+    if (res?.status === 'degraded') {
+      // 后端已降级（add_correction 内部不抛）：如实告知，不假装写入成功
+      ElMessage.warning('记忆写入失败（ChromaDB 不可用），请稍后重试')
+      return
+    }
     correctionDone.value = true
     setTimeout(() => { correctionDialog.value = false }, 1200)
   } catch (e) {
     console.error('纠错提交失败', e)
-    // 可用 ElMessage 提示，或简单 console；保持低调
+    ElMessage.error('提交失败，请检查网络')
+  } finally {
+    correctionSubmitting.value = false
   }
 }
 </script>
