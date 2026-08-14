@@ -49,8 +49,10 @@ async function consumeSSE(url, body, callbacks) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
-      // 按空行分隔完整事件块（SSE 规范：event:\ndata:\n\n），每块内配对，杜绝跨事件状态残留
-      const blocks = buffer.split('\n\n')
+      // 按空行分隔完整事件块（SSE 规范 event:\ndata:\n\n）。
+      // sse-starlette 实际用 \r\n 作为行分隔（DEFAULT_SEPARATOR="\r\n"），
+      // 故按 /\r?\n\r?\n/ 切块，兼容 CRLF 与 LF 两种线上格式，杜绝整个流积压只触发最后一个事件。
+      const blocks = splitSSEBlocks(buffer)
       buffer = blocks.pop() || ''
       for (const block of blocks) handleEventBlock(block, callbacks)
     }
@@ -63,14 +65,22 @@ async function consumeSSE(url, body, callbacks) {
   return controller
 }
 
-function handleEventBlock(block, callbacks) {
+/** 按 SSE 规范把原始字节缓冲切成完整事件块（\r\n\r\n 与 \n\n 都视为分隔） */
+export function splitSSEBlocks(buffer) {
+  return buffer.split(/\r?\n\r?\n/)
+}
+
+/** 解析单个事件块并分发到对应回调（导出以便 Node 独立验证） */
+export function handleEventBlock(block, callbacks) {
   let eventType = ''
-  let eventData = ''
-  for (const line of block.split('\n')) {
+  const dataLines = []
+  for (const line of block.split(/\r?\n/)) {
     const l = line.trim()
     if (l.startsWith('event:')) eventType = l.slice(6).trim()
-    else if (l.startsWith('data:')) eventData = l.slice(5).trim()
+    else if (l.startsWith('data:')) dataLines.push(l.slice(5).trim())
   }
+  // SSE 规范：同一事件块内多条 data: 行按 \n 拼接（后端当前单行，拼接是廉价保险）
+  const eventData = dataLines.join('\n')
   if (!eventData || eventType === 'ping') return
   let data
   try {
