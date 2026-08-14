@@ -43,6 +43,9 @@ class Settings:
     # 双层记忆
     CHECKPOINT_DB: str = os.getenv("CHECKPOINT_DB", str(BASE_DIR / "backend" / "data" / "checkpoints.db"))
     CONVERSATIONS_DB: str = os.getenv("CONVERSATIONS_DB", str(BASE_DIR / "backend" / "data" / "conversations.db"))
+    DEPLOYMENT_STATE_FILE: str = os.getenv(
+        "DEPLOYMENT_STATE_FILE", str(BASE_DIR / "backend" / "data" / "deployment_state.json")
+    )
     MEMORY_COLLECTION: str = os.getenv("MEMORY_COLLECTION", "conversation_memories")
     MEMORY_RECALL_TOP_K: int = int(os.getenv("MEMORY_RECALL_TOP_K", "3"))
     MEMORY_RECALL_MIN_SIM: float = float(os.getenv("MEMORY_RECALL_MIN_SIM", "0.5"))
