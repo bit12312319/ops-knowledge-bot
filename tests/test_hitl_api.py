@@ -1,0 +1,67 @@
+"""HITL API 测试 —— 用 TestClient + 假的 get_graph，验证 resume 接口契约与 stream 兼容。"""
+import asyncio
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import app
+
+
+class _FakeGraph:
+    """假的 graph：astream_events 产出一个 action_result 事件 + 检查点。"""
+
+    def __init__(self):
+        self.checkpointer = None
+
+    async def astream_events(self, input, config=None, version="v2"):
+        yield {"event": "on_chain_start", "name": "action_execute",
+               "data": {"input": {"worker_type": None}}}
+        yield {"event": "on_chain_end", "name": "action_execute",
+               "data": {"output": {"action_result": "[模拟执行] 已回滚\n\n## 恢复验证\n- healthy"}}}
+        yield {"event": "on_chain_end", "name": "memory_extract",
+               "data": {"output": {"conversation_summary": "摘要"}}}
+
+    async def aget_state(self, config):
+        class _Task:
+            class _I:
+                value = {"action": {"action_type": "rollback", "target_service": "inventory-service"}, "question": "是否批准"}
+            interrupts = [_I()]
+        class _Snap:
+            tasks = [_Task()]
+            next = ("action_execute",)
+        return _Snap()
+
+
+def test_resume_endpoint_streams_action_result(monkeypatch):
+    async def fake_get():
+        return _FakeGraph()
+    monkeypatch.setattr("backend.main.get_graph", fake_get)
+
+    client = TestClient(app)
+    with client.stream("POST", "/api/chat/resume",
+                       json={"conversation_id": "c1", "decision": "approve"}) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert "action_result" in body
+    assert "已回滚" in body
+
+
+def test_resume_endpoint_missing_conversation_id_400():
+    client = TestClient(app)
+    resp = client.post("/api/chat/resume", json={"decision": "approve"})
+    assert resp.status_code == 400
+
+
+def test_chat_stream_still_works(monkeypatch):
+    """原 stream 接口在 helper 抽取后不回归（事件类型仍完整）。"""
+    async def fake_get():
+        return _FakeGraph()
+    monkeypatch.setattr("backend.main.get_graph", fake_get)
+
+    client = TestClient(app)
+    with client.stream("POST", "/api/chat/stream",
+                       json={"query": "查一下", "conversation_id": "c2"}) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert "approval_pending" in body

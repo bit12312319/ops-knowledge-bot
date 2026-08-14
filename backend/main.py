@@ -13,6 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 from langchain_core.messages import HumanMessage
+from langgraph.types import Command
+from langgraph.errors import GraphInterrupt
 
 from backend.config import settings
 from backend.supervisor import get_graph, SupervisorState
@@ -85,6 +87,41 @@ async def stats():
 # Chat (SSE Streaming)
 # ═══════════════════════════════════════════════════════════
 
+async def _heartbeat_events():
+    """SSE 心跳 —— 每 15s 一个 ping，最长 30 分钟，防长 LLM 调用被代理断开。"""
+    for i in range(120):
+        await asyncio.sleep(15)
+        yield {"event": "ping", "data": "{}"}
+
+
+async def _sse_events(graph_gen, heartbeat_gen=None):
+    """合并 graph 流与心跳流；graph 结束则整体结束。"""
+    queue = asyncio.Queue()
+
+    async def feed(agen, label):
+        try:
+            async for item in agen:
+                await queue.put((label, item))
+        except Exception:
+            pass
+        finally:
+            await queue.put((label, None))
+
+    if heartbeat_gen is None:
+        heartbeat_gen = _heartbeat_events()
+    feed_graph = asyncio.create_task(feed(graph_gen, "graph"))
+    feed_heartbeat = asyncio.create_task(feed(heartbeat_gen, "heartbeat"))
+    while True:
+        label, item = await queue.get()
+        if item is None:
+            if label == "graph":
+                if not feed_heartbeat.done():
+                    feed_heartbeat.cancel()
+                return
+        else:
+            yield item
+
+
 @app.post("/api/chat/stream")
 async def chat_stream(payload: dict = Body(...)):
     """SSE 流式聊天 —— 实时推送 Supervisor 和 Worker 的执行过程"""
@@ -101,12 +138,6 @@ async def chat_stream(payload: dict = Body(...)):
         config = {"configurable": {"thread_id": thread_id}}
 
         initial_state = _build_initial_state(query, conversation_id=thread_id)
-
-        # SSE 心跳 —— 防止长时间 LLM 调用期间连接被代理断开
-        async def heartbeat_sender():
-            for i in range(120):  # 最多 30 分钟（15s * 120）
-                await asyncio.sleep(15)
-                yield {"event": "ping", "data": "{}"}
 
         async def run_graph():
             try:
@@ -221,6 +252,9 @@ async def chat_stream(payload: dict = Body(...)):
                                 }, ensure_ascii=False),
                             }
 
+            except GraphInterrupt:
+                # 图在 action_execute 冻结等待审批：静默结束，由下方 aget_state 检查补发事件
+                pass
             except Exception as e:
                 logger.error(f"Graph execution error: {e}", exc_info=True)
                 yield {
@@ -231,47 +265,29 @@ async def chat_stream(payload: dict = Body(...)):
                     }, ensure_ascii=False),
                 }
 
+            # 流结束后检查是否有挂起的审批（interrupt 静默结束时不抛异常）
+            snapshot = await graph.aget_state(config)
+            pending = None
+            try:
+                if snapshot.next and snapshot.tasks:
+                    interrupts = snapshot.tasks[0].interrupts
+                    if interrupts:
+                        pending = interrupts[0].value
+            except Exception:
+                pending = None
+            if pending:
+                yield {
+                    "event": "approval_pending",
+                    "data": json.dumps(pending, ensure_ascii=False),
+                }
+
             yield {
                 "event": "end",
                 "data": json.dumps({"type": "end"}, ensure_ascii=False),
             }
 
-        # 并行运行图执行和心跳，任一结束则整体结束
-        graph_gen = run_graph()
-        heartbeat_gen = heartbeat_sender()
-
-        async def merge_streams():
-            async def consumer(gen):
-                async for item in gen:
-                    yield item
-            # 使用 asyncio.Queue 合并（标记源以区分 graph 和 heartbeat）
-            queue = asyncio.Queue()
-
-            async def feed(agen, label):
-                try:
-                    async for item in agen:
-                        await queue.put((label, item))
-                except Exception:
-                    pass
-                finally:
-                    await queue.put((label, None))  # 标记的哨兵
-
-            feed_graph = asyncio.create_task(feed(graph_gen, "graph"))
-            feed_heartbeat = asyncio.create_task(feed(heartbeat_gen, "heartbeat"))
-
-            while True:
-                label, item = await queue.get()
-                if item is None:
-                    if label == "graph":
-                        # 图形执行完 → 取消心跳，关闭流
-                        if not feed_heartbeat.done():
-                            feed_heartbeat.cancel()
-                        return
-                    # heartbeat 哨兵忽略，继续等图形
-                else:
-                    yield item
-
-        async for item in merge_streams():
+        heartbeat_gen = _heartbeat_events()
+        async for item in _sse_events(run_graph(), heartbeat_gen):
             yield item
 
     return EventSourceResponse(event_generator())
@@ -352,6 +368,68 @@ async def chat(payload: dict = Body(...)):
             {"error": str(e), "answer": "诊断过程出错，请稍后重试"},
             status_code=500,
         )
+
+
+@app.post("/api/chat/resume")
+async def chat_resume(payload: dict = Body(...)):
+    """审批续跑 —— 用 Command(resume=...) 在同一 thread_id 上继续被中断的图。"""
+    conversation_id = payload.get("conversation_id") or ""
+    decision = payload.get("decision", "")
+    comment = payload.get("comment", "")
+    if not conversation_id:
+        return JSONResponse({"error": "conversation_id is required"}, status_code=400)
+    if decision not in ("approve", "reject"):
+        return JSONResponse({"error": "decision must be approve or reject"}, status_code=400)
+
+    async def event_generator():
+        graph = await get_graph()
+        config = {"configurable": {"thread_id": conversation_id}}
+
+        # 校验线程存在且确实被中断（否则 404）
+        try:
+            snapshot = await graph.aget_state(config)
+            if not (snapshot.tasks and snapshot.tasks[0].interrupts):
+                yield {"event": "error", "data": json.dumps(
+                    {"type": "error", "message": "该会话没有待审批的动作"}, ensure_ascii=False)}
+                yield {"event": "end", "data": json.dumps({"type": "end"})}
+                return
+        except Exception as e:
+            logger.error("resume 前 aget_state 失败: %s", e)
+            yield {"event": "error", "data": json.dumps(
+                {"type": "error", "message": "会话状态读取失败"}, ensure_ascii=False)}
+            yield {"event": "end", "data": json.dumps({"type": "end"})}
+            return
+
+        async def run_graph():
+            yield {"event": "resume_start", "data": json.dumps(
+                {"type": "resume_start", "conversation_id": conversation_id, "decision": decision},
+                ensure_ascii=False)}
+            try:
+                resume_payload = {"decision": decision, "comment": comment}
+                async for event in graph.astream_events(
+                    Command(resume=resume_payload), config=config, version="v2"
+                ):
+                    if event.get("event") == "on_chain_end":
+                        name = event.get("name", "")
+                        output = event.get("data", {}).get("output", {})
+                        if name == "action_execute" and output.get("action_result"):
+                            yield {"event": "action_result", "data": json.dumps({
+                                "type": "action_result", "content": output["action_result"]},
+                                ensure_ascii=False)}
+                        elif name == "memory_extract" and output.get("conversation_summary"):
+                            yield {"event": "memory_extract", "data": json.dumps({
+                                "type": "memory_extract", "summary": output["conversation_summary"]},
+                                ensure_ascii=False)}
+            except Exception as e:
+                logger.error("resume 执行错误: %s", e, exc_info=True)
+                yield {"event": "error", "data": json.dumps(
+                    {"type": "error", "message": "续跑过程出错，请稍后重试"}, ensure_ascii=False)}
+            yield {"event": "end", "data": json.dumps({"type": "end"}, ensure_ascii=False)}
+
+        async for item in _sse_events(run_graph()):
+            yield item
+
+    return EventSourceResponse(event_generator())
 
 
 # ═══════════════════════════════════════════════════════════
