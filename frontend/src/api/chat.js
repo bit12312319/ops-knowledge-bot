@@ -6,107 +6,94 @@ const api = axios.create({
 })
 
 /**
- * SSE 流式聊天（POST 方式，用 fetch + ReadableStream 替代 EventSource）
- * @param {string} query - 用户提问
- * @param {string} conversationId - 会话 id（前端权威生成；后端兜底生成会经 start 事件回传）
- * @param {object} callbacks - { onStart, onWorkerStart, onWorkerDone, onFinalAnswer, onError, onEnd }
- * @returns {AbortController} 可用于取消请求
+ * SSE 流式聊天（POST，fetch + ReadableStream）
+ * @param {string} query
+ * @param {string} conversationId
+ * @param {object} callbacks - { onStart, onRoundStart, onRoundEnd, onWorkerStart,
+ *   onWorkerDone, onFinalAnswer, onApprovalPending, onActionResult, onError, onEnd }
+ * @returns {AbortController}
  */
 export async function chatStream(query, conversationId, callbacks) {
-  const controller = new AbortController()
+  return consumeSSE('/api/chat/stream', { query, conversation_id: conversationId }, callbacks)
+}
 
+/**
+ * 审批续跑（POST /api/chat/resume，SSE）
+ * @param {string} conversationId
+ * @param {'approve'|'reject'} decision
+ * @param {string} comment
+ * @param {object} callbacks - { onActionResult, onError, onEnd }
+ * @returns {AbortController}
+ */
+export async function resumeChat(conversationId, decision, comment, callbacks) {
+  return consumeSSE('/api/chat/resume', { conversation_id: conversationId, decision, comment }, callbacks)
+}
+
+async function consumeSSE(url, body, callbacks) {
+  const controller = new AbortController()
   try {
-    const response = await fetch('/api/chat/stream', {
+    const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query, conversation_id: conversationId }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
-
     if (!response.ok) {
       callbacks.onError?.({ message: `HTTP ${response.status}: ${response.statusText}` })
       return controller
     }
-
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-
       buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''  // 最后一个不完整行保留到下次
-
-      for (const line of lines) {
-        if (!line.trim()) continue
-
-        // 解析 SSE 格式: "event: xxx\ndata: {...}"
-        let eventType = ''
-        let eventData = ''
-
-        if (line.startsWith('event: ')) {
-          eventType = line.slice(7).trim()
-          // data 在下一行，继续解析
-          continue
-        }
-        if (line.startsWith('data: ')) {
-          eventData = line.slice(6)
-        } else {
-          // 整行可能是 "data: {...}" 格式
-          eventData = line
-        }
-
-        if (!eventData) continue
-
-        // 心跳跳过
-        if (eventType === 'ping' || eventData.includes('"ping"')) continue
-
-        try {
-          const data = JSON.parse(eventData)
-          const type = data.type
-
-          switch (type) {
-            case 'start':
-              callbacks.onStart?.(data)
-              break
-            case 'round_start':
-              callbacks.onRoundStart?.(data)
-              break
-            case 'round_end':
-              callbacks.onRoundEnd?.(data)
-              break
-            case 'worker_start':
-              callbacks.onWorkerStart?.(data)
-              break
-            case 'worker_done':
-              callbacks.onWorkerDone?.(data)
-              break
-            case 'final_answer':
-              callbacks.onFinalAnswer?.(data)
-              break
-            case 'error':
-              callbacks.onError?.(data)
-              break
-            case 'end':
-              callbacks.onEnd?.()
-              break
-          }
-        } catch {
-          // 非 JSON 行，跳过
-        }
-      }
+      // 按空行分隔完整事件块（SSE 规范：event:\ndata:\n\n），每块内配对，杜绝跨事件状态残留
+      const blocks = buffer.split('\n\n')
+      buffer = blocks.pop() || ''
+      for (const block of blocks) handleEventBlock(block, callbacks)
     }
+    if (buffer.trim()) handleEventBlock(buffer, callbacks)
   } catch (err) {
     if (err.name !== 'AbortError') {
       callbacks.onError?.({ message: `连接失败: ${err.message}` })
     }
   }
-
   return controller
 }
+
+function handleEventBlock(block, callbacks) {
+  let eventType = ''
+  let eventData = ''
+  for (const line of block.split('\n')) {
+    const l = line.trim()
+    if (l.startsWith('event:')) eventType = l.slice(6).trim()
+    else if (l.startsWith('data:')) eventData = l.slice(5).trim()
+  }
+  if (!eventData || eventType === 'ping') return
+  let data
+  try {
+    data = JSON.parse(eventData)
+  } catch {
+    return
+  }
+  const type = data.type
+  switch (type) {
+    case 'start': callbacks.onStart?.(data); break
+    case 'round_start': callbacks.onRoundStart?.(data); break
+    case 'round_end': callbacks.onRoundEnd?.(data); break
+    case 'worker_start': callbacks.onWorkerStart?.(data); break
+    case 'worker_done': callbacks.onWorkerDone?.(data); break
+    case 'final_answer': callbacks.onFinalAnswer?.(data); break
+    case 'approval_pending': callbacks.onApprovalPending?.(data); break
+    case 'action_result': callbacks.onActionResult?.(data); break
+    case 'error': callbacks.onError?.(data); break
+    case 'end': callbacks.onEnd?.(); break
+  }
+}
+
+// chat / getConversations / getConversation / deleteConversation / getStats 保持不变
 
 /**
  * 非流式聊天（降级方案）
