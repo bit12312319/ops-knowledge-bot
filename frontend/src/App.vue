@@ -28,7 +28,11 @@
           :messages="currentMessages"
           :loading="currentSession?.isRunning"
           :readonly="isHistoryView"
+          :pendingAction="currentSession?.pendingAction"
+          :pendingQuestion="currentSession?.pendingQuestion"
           @send="handleSend"
+          @approve="handleApprove"
+          @reject="handleReject"
         />
       </div>
 
@@ -49,7 +53,8 @@ import { ref, computed, onMounted } from 'vue'
 import ChatWindow from './components/ChatWindow.vue'
 import Sidebar from './components/Sidebar.vue'
 import AgentTrace from './components/AgentTrace.vue'
-import { chatStream } from './api/chat.js'
+import ApprovalCard from './components/ApprovalCard.vue'
+import { chatStream, resumeChat } from './api/chat.js'
 import { useConversations } from './composables/useConversations.js'
 
 const {
@@ -166,6 +171,13 @@ function handleSend(query) {
       // 完成后刷新侧边栏（标题/摘要由后端更新）
       refreshList()
     },
+    onApprovalPending(data) {
+      // data = { action: {...}, question: '...' } —— 冻结在审批卡片
+      s.pendingAction = data.action || {}
+      s.pendingQuestion = data.question || ''
+      s.isRunning = false
+      s.finalAnswer = s.finalAnswer || ''
+    },
     onError(data) {
       appendAssistant(`❌ 诊断过程出错：${data.message}`, { error: true })
       s.isRunning = false
@@ -176,6 +188,37 @@ function handleSend(query) {
       if (cur?.isRunning) {
         cur.isRunning = false
       }
+    },
+  })
+}
+
+function handleApprove(comment) {
+  submitDecision('approve', comment)
+}
+
+function handleReject(comment) {
+  submitDecision('reject', comment)
+}
+
+function submitDecision(decision, comment) {
+  const s = currentSession.value
+  if (!s || !s.pendingAction || s.isRunning) return
+  s.isRunning = true
+  const cid = activeId.value
+  resumeChat(cid, decision, comment || '', {
+    onActionResult(data) {
+      appendAssistant(data.content, { actionResult: true })
+      s.pendingAction = null
+      s.pendingQuestion = ''
+    },
+    onError(data) {
+      appendAssistant(`❌ 执行结果获取失败：${data.message}`, { error: true })
+      s.pendingAction = null
+      s.pendingQuestion = ''
+    },
+    onEnd() {
+      s.isRunning = false
+      refreshList()
     },
   })
 }

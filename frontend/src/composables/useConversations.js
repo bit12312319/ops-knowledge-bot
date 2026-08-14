@@ -24,6 +24,8 @@ export function useConversations() {
         finalAnswer: '',
         degradedWorkers: [],
         isRunning: false,
+        pendingAction: null,
+        pendingQuestion: '',
       })
     }
     return byId.get(id)

@@ -15,6 +15,15 @@
       </div>
     </div>
 
+    <!-- 审批卡（消息列表之后、输入框之前） -->
+    <div v-if="pendingAction && !loading" class="approval-slot">
+      <ApprovalCard
+        :action="{ ...pendingAction, question: pendingQuestion }"
+        @approve="(c) => $emit('approve', c)"
+        @reject="(c) => $emit('reject', c)"
+      />
+    </div>
+
     <!-- 输入框 -->
     <div v-if="!readonly" class="input-area">
       <el-input
@@ -42,14 +51,17 @@
 import { ref, nextTick, watch } from 'vue'
 import { Loading } from '@element-plus/icons-vue'
 import ChatMessage from './ChatMessage.vue'
+import ApprovalCard from './ApprovalCard.vue'
 
 const props = defineProps({
   messages: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
   readonly: { type: Boolean, default: false },
+  pendingAction: { type: Object, default: null },
+  pendingQuestion: { type: String, default: '' },
 })
 
-const emit = defineEmits(['send'])
+const emit = defineEmits(['send', 'approve', 'reject'])
 
 const inputText = ref('')
 const messagesContainer = ref(null)
@@ -94,6 +106,10 @@ watch(
   padding: 12px 16px;
   color: #909399;
   font-size: 13px;
+}
+
+.approval-slot {
+  padding: 0 20px 8px;
 }
 
 .input-area {
