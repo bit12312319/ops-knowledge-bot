@@ -1,9 +1,10 @@
 """Supervisor 行为层 —— 全部图节点 + 条件路由 + prompt 构建辅助。"""
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timezone
-from langgraph.types import Send  # route_after_decision 构造并行扇出
+from langgraph.types import Send, interrupt  # Send: 并行扇出; interrupt: action_execute 冻结等审批
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 
 from backend.config import settings
@@ -14,6 +15,10 @@ from backend.prompts import (
 from backend.supervisor.models import (
     SupervisorState, SupervisorDecision, WorkerAssignment, SignalExtraction,
     ActionProposal,
+)
+# 模块级导入便于测试 monkeypatch（TestTask 6 直接替换这三个函数验证批准/拒绝路径）
+from backend.supervisor.action_executor import (
+    execute_action, verify_recovery, generate_alternative,
 )
 
 logger = logging.getLogger(__name__)
@@ -157,13 +162,15 @@ async def memory_extract_node(state: SupervisorState) -> dict:
     from backend.memory.recall import add_memory
 
     final_answer = state.get("final_answer") or ""
+    action_result = state.get("action_result") or ""
+    assistant_text = final_answer + ("\n\n" + action_result if action_result else "")
     user_query = state.get("user_query", "")
     conversation_id = state.get("conversation_id", "")
     if not final_answer or not conversation_id:
         return {}
 
     old_summary = state.get("conversation_summary") or ""
-    result = await extract_memory(user_query, final_answer, old_summary)
+    result = await extract_memory(user_query, assistant_text, old_summary)
     if result is None:
         return {}
 
@@ -183,7 +190,7 @@ async def memory_extract_node(state: SupervisorState) -> dict:
         await asyncio.to_thread(add_memory, conversation_id, fact, datetime.now(timezone.utc).isoformat())
     await async_upsert_conversation(conversation_id, title=title, summary=updated_summary)
     await async_add_message(conversation_id, "user", user_query, round_data)
-    await async_add_message(conversation_id, "assistant", final_answer, round_data)
+    await async_add_message(conversation_id, "assistant", assistant_text, round_data)
 
     logger.info("会话 %s 记忆抽取完成: %d 条事实, 摘要 %d 字", conversation_id, len(key_facts), len(updated_summary))
     return {"conversation_summary": updated_summary}
@@ -219,6 +226,43 @@ async def action_propose_node(state: SupervisorState) -> dict:
         return {"proposed_action": None}
     action = getattr(proposal, "action", None)
     return {"proposed_action": action.model_dump() if action else None}
+
+
+# ============================================================================
+# HITL —— 动作执行节点（interrupt 冻结等人审批 + 续跑执行/拒绝）
+# ============================================================================
+
+async def action_execute_node(state: SupervisorState) -> dict:
+    """冻结等待人工审批；续跑后批准 → 模拟执行 + 真实验证，拒绝 → 生成替代建议。"""
+    action = state.get("proposed_action") or {}
+    service = action.get("target_service", "?")
+    action_type = action.get("action_type", "?")
+    decision = interrupt({
+        "action": action,
+        "question": f"是否批准对 {service} 执行{action_type}？",
+    })
+
+    # decision = Command(resume=...) 传入的载荷，形如 {"decision": "approve"|"reject", "comment": "..."}
+    if isinstance(decision, dict) and decision.get("decision") == "approve":
+        # execute_action 生产为同步（to_thread 防阻塞事件循环）；
+        # 测试会 monkeypatch 成 async，两种形态都兼容（iscoroutinefunction 区分）
+        if inspect.iscoroutinefunction(execute_action):
+            result = await execute_action(action)
+        else:
+            result = await asyncio.to_thread(execute_action, action)
+        verification = await verify_recovery(action)
+        text = result + "\n\n" + verification
+    else:
+        # 拒绝 或 载荷非法（非 dict/缺 decision）→ 一律走拒绝路径，原因如实记录
+        reason = decision.get("comment", "") if isinstance(decision, dict) else "审批载荷异常"
+        # final_answer 第 3 参可选，不传保持与测试 stub 签名兼容
+        alternative = await generate_alternative(reason, action)
+        text = f"操作已拒绝（原因：{reason or '未说明'}）。\n\n替代建议：{alternative}"
+
+    return {
+        "action_result": text,
+        "messages": [AIMessage(content=text)],
+    }
 
 
 def route_after_action_propose(state: SupervisorState) -> str:

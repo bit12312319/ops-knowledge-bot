@@ -11,7 +11,7 @@ from backend.supervisor.nodes import (
     build_context_block, route_after_decision, worker_executor_node,
     signal_extract_node, supervisor_router_node, memory_recall_node,
     memory_extract_node, summary_node, action_propose_node,
-    route_after_action_propose,
+    action_execute_node, route_after_action_propose,
 )
 from backend.supervisor.graph import build_graph, compile_graph, get_graph
 
@@ -21,6 +21,6 @@ __all__ = [
     "build_context_block", "route_after_decision", "worker_executor_node",
     "signal_extract_node", "supervisor_router_node", "memory_recall_node",
     "memory_extract_node", "summary_node", "action_propose_node",
-    "route_after_action_propose",
+    "action_execute_node", "route_after_action_propose",
     "build_graph", "compile_graph", "get_graph",
 ]
