@@ -50,6 +50,21 @@ class SignalExtraction(BaseModel):
     )
 
 
+class ProposedAction(BaseModel):
+    """待审批的运维动作（action_propose 输出）"""
+    action_type: str = Field(description="动作类型：rollback | restart")
+    target_service: str = Field(description="目标服务名，如 inventory-service")
+    commit_id: OptPydantic[str] = Field(default=None, description="回滚目标 commit（rollback 时必填）")
+    description: str = Field(description="给人类看的动作说明（为什么做、做什么）")
+    risk_level: str = Field(default="medium", description="风险等级：low | medium | high")
+
+
+class ActionProposal(BaseModel):
+    """动作提案节点输出 —— 该不该动 + 动作详情"""
+    has_action: bool = Field(description="诊断结果是否包含可执行动作")
+    action: OptPydantic[ProposedAction] = Field(default=None, description="has_action=True 时必填")
+
+
 # 新查询开始的重置哨兵：main.py 传 -1 触发 _max_round 把 round 归 0
 _ROUND_RESET = -1
 
@@ -103,3 +118,5 @@ class SupervisorState(TypedDict):
     round_results: Annotated[list, _add_round_results]  # 累积结果摘要（None 哨兵重置）
     supervisor_decision: Optional[dict]
     instruction: Optional[str]
+    proposed_action: Optional[dict]  # 待审批的动作（action_propose 输出；None 表示无动作）
+    action_result: Optional[str]     # 动作执行 + 验证结果（action_execute 输出）
