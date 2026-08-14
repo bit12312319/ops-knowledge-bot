@@ -33,6 +33,7 @@
           @send="handleSend"
           @approve="handleApprove"
           @reject="handleReject"
+          @correct="handleCorrect"
         />
       </div>
 
@@ -46,6 +47,18 @@
       </div>
     </div>
   </div>
+
+  <!-- 结论纠错弹框 -->
+  <el-dialog v-model="correctionDialog" title="纠正根因结论" width="520px" :close-on-click-modal="false">
+    <p class="correction-hint">诊断报告可能有误，请填写你确认的根因结论。提交后写入长期记忆，下次相似问题自动带出。</p>
+    <el-input v-model="correctionText" type="textarea" :rows="5" placeholder="输入纠正后的根因结论..." />
+    <template #footer>
+      <el-button @click="correctionDialog = false">取消</el-button>
+      <el-button type="primary" :loading="false" @click="handleSubmitCorrection">
+        {{ correctionDone ? '✓ 已写入长期记忆' : '提交纠错' }}
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -54,6 +67,7 @@ import ChatWindow from './components/ChatWindow.vue'
 import Sidebar from './components/Sidebar.vue'
 import AgentTrace from './components/AgentTrace.vue'
 import { chatStream, resumeChat } from './api/chat.js'
+import { submitCorrection } from './api/chat.js'
 import { useConversations } from './composables/useConversations.js'
 
 const {
@@ -224,6 +238,38 @@ function submitDecision(decision, comment) {
       refreshList()
     },
   })
+}
+
+// ===== 结论纠错（写回长期记忆）=====
+const correctionDialog = ref(false)
+const correctionOriginal = ref('')
+const correctionText = ref('')
+const correctionDone = ref(false)
+
+function handleCorrect(content) {
+  correctionOriginal.value = content
+  correctionText.value = extractRootCause(content)
+  correctionDone.value = false
+  correctionDialog.value = true
+}
+
+// 从诊断报告提取 "## 根因分析" 段落；提取失败返回空（运维手写，不假装系统知道原文）
+function extractRootCause(content) {
+  const m = (content || '').match(/## 根因分析\s*\n([\s\S]*?)(?=\n## |$)/)
+  return m ? m[1].trim() : ''
+}
+
+async function handleSubmitCorrection() {
+  const text = correctionText.value.trim()
+  if (!text || !activeId.value) return
+  try {
+    await submitCorrection(activeId.value, text, correctionOriginal.value)
+    correctionDone.value = true
+    setTimeout(() => { correctionDialog.value = false }, 1200)
+  } catch (e) {
+    console.error('纠错提交失败', e)
+    // 可用 ElMessage 提示，或简单 console；保持低调
+  }
 }
 </script>
 

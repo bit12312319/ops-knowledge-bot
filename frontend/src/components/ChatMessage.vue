@@ -32,6 +32,12 @@
       <div v-if="message.degradedWorkers?.length" class="degraded-notice">
         ⚠️ 以下服务降级：{{ message.degradedWorkers.join(', ') }}
       </div>
+      <!-- 结论纠错入口 -->
+      <div v-if="correctable" class="message-correct">
+        <el-button size="small" text type="primary" @click="emit('correct', message.content)">
+          纠正结论
+        </el-button>
+      </div>
     </div>
   </div>
 </template>
@@ -41,7 +47,9 @@ import { UserFilled, Monitor } from '@element-plus/icons-vue'
 
 const props = defineProps({
   message: { type: Object, required: true },
+  correctable: { type: Boolean, default: false },
 })
+const emit = defineEmits(['correct'])
 
 function formatTime(date) {
   if (!date) return ''
@@ -179,5 +187,9 @@ function renderContent(content) {
   border-radius: 6px;
   font-size: 12px;
   color: #e6a23c;
+}
+
+.message-correct {
+  margin-top: 6px;
 }
 </style>

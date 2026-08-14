@@ -139,4 +139,19 @@ export async function getStats() {
   return data
 }
 
+/**
+ * 提交根因结论纠错 → 写回长期记忆
+ * @param {string} conversationId
+ * @param {string} correctedConclusion - 纠正后的根因结论
+ * @param {string} originalConclusion - 原文（可选，用于展示纠正前）
+ * @returns {Promise<{status: string}>}
+ */
+export async function submitCorrection(conversationId, correctedConclusion, originalConclusion = '') {
+  const { data } = await api.post(`/conversations/${conversationId}/correction`, {
+    corrected_conclusion: correctedConclusion,
+    original_conclusion: originalConclusion,
+  })
+  return data
+}
+
 export default api

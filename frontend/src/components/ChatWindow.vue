@@ -6,6 +6,8 @@
         v-for="(msg, idx) in messages"
         :key="idx"
         :message="msg"
+        :correctable="msg.role === 'assistant'"
+        @correct="(content) => $emit('correct', content)"
       />
 
       <!-- 加载中 -->
@@ -61,7 +63,7 @@ const props = defineProps({
   pendingQuestion: { type: String, default: '' },
 })
 
-const emit = defineEmits(['send', 'approve', 'reject'])
+const emit = defineEmits(['send', 'approve', 'reject', 'correct'])
 
 const inputText = ref('')
 const messagesContainer = ref(null)
