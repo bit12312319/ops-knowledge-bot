@@ -8,9 +8,12 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AI
 
 from backend.config import settings
 from backend.factory import worker_llm
-from backend.prompts import SUMMARY_PROMPT, SUPERVISOR_ROUTER_PROMPT, SIGNAL_EXTRACT_PROMPT
+from backend.prompts import (
+    SUMMARY_PROMPT, SUPERVISOR_ROUTER_PROMPT, SIGNAL_EXTRACT_PROMPT, ACTION_PROPOSE_PROMPT,
+)
 from backend.supervisor.models import (
     SupervisorState, SupervisorDecision, WorkerAssignment, SignalExtraction,
+    ActionProposal,
 )
 
 logger = logging.getLogger(__name__)
@@ -110,6 +113,7 @@ def build_context_block(state: SupervisorState) -> str:
     return "\n\n".join(parts) if parts else ""
 
 
+#长期记忆
 async def memory_recall_node(state: SupervisorState) -> dict:
     """读节点：提问前检索跨会话记忆（排除当前会话），命中则注入上下文。"""
     from backend.memory.recall import search_memories
@@ -129,6 +133,17 @@ async def memory_recall_node(state: SupervisorState) -> dict:
     ]
     logger.info("跨会话记忆命中 %d 条", len(recalled))
     return {"recalled_memories": recalled}
+
+    # items
+    # [
+    #     {
+    #         "conversation_id": "abc123",  # 这条记忆来自哪个会话
+    #         "created_at": "2026-08-10",  # 什么时候产生的
+    #         "fact": "order-service 因慢SQL导致连接池耗尽",  # 记忆的具体内容
+    #         "sim": 0.8732  # 和当前问题的相似度（0~1，越大越相关）
+    #     },
+    # ]
+
 
 
 async def memory_extract_node(state: SupervisorState) -> dict:
@@ -172,6 +187,43 @@ async def memory_extract_node(state: SupervisorState) -> dict:
 
     logger.info("会话 %s 记忆抽取完成: %d 条事实, 摘要 %d 字", conversation_id, len(key_facts), len(updated_summary))
     return {"conversation_summary": updated_summary}
+
+# ============================================================================
+# HITL —— 动作提案节点（summary 之后，判断该不该弹审批）
+# ============================================================================
+
+async def action_propose_node(state: SupervisorState) -> dict:
+    """读取最终诊断报告，判断是否包含可执行动作（回滚/重启）。
+
+    输出 state["proposed_action"]：有动作 → dict；无动作/失败 → None（不弹审批）。
+    失败降级：LLM 重试 2 次，仍失败 → has_action=False。
+    """
+    from backend.factory import decision_llm
+
+    final_answer = state.get("final_answer") or ""
+    user_query = state.get("user_query", "")
+    prompt = ACTION_PROPOSE_PROMPT.format(user_query=user_query, final_answer=final_answer)
+
+    proposal = None
+    for attempt in range(3):
+        try:
+            structured_llm = decision_llm.with_structured_output(ActionProposal, method="function_calling")
+            proposal = structured_llm.invoke(prompt)
+            break
+        except Exception as e:
+            logger.warning("动作提案结构化输出第 %d 次失败: %s", attempt + 1, e)
+            if attempt < 2:
+                await asyncio.sleep(1.0 * (attempt + 1))
+
+    if proposal is None or not getattr(proposal, "has_action", False):
+        return {"proposed_action": None}
+    action = getattr(proposal, "action", None)
+    return {"proposed_action": action.model_dump() if action else None}
+
+
+def route_after_action_propose(state: SupervisorState) -> str:
+    """动作提案后的条件路由：有动作 → 动作执行（interrupt 等人）；无 → 记忆抽取结束。"""
+    return "action_execute" if state.get("proposed_action") else "memory_extract"
 
 # ============================================================================
 # Supervisor ReAct Router —— LLM 决策节点
