@@ -2,7 +2,7 @@
 
 边界（诚实标注）：
 - 只改 backend/data/deployment_state.json（模拟部署环境），绝不触碰真实 Docker/系统。
-- 验证重查真实观测数据（Loki/Prometheus），结果如实呈现，禁止编造"已恢复"。
+- 验证重查真实观测数据（Loki），结果如实呈现，禁止编造"已恢复"。
 """
 
 import json
@@ -76,12 +76,37 @@ async def verify_recovery(action: dict) -> str:
     try:
         from backend.tools.loki_tool import query_error_logs
         result = await query_error_logs(service, limit=20)
-        summary = result.get("summary") if isinstance(result, dict) else str(result)
-        lines.append(f"- Loki 近 5 分钟日志（真实数据）: {summary or '无匹配'}")
+        count = _count_loki_entries(result)
+        lines.append(f"- Loki 错误日志（真实数据，查询窗口 24h）: 匹配 {count} 条")
     except Exception as e:
         logger.warning("恢复验证查询 Loki 失败（如实记录）: %s", e)
         lines.append(f"- Loki 查询失败（如实记录，不影响结论）: {e}")
     return "\n".join(lines)
+
+
+def _count_loki_entries(result: dict) -> int:
+    """统计 Loki query_range 响应中匹配的日志条目数。
+
+    真实工具 query_error_logs 返回的是 Loki 原生响应
+    {"data": {"result": [{"stream": ..., "values": [[ts, line], ...]}, ...]}}，
+    故逐 stream 累加 values 长度；缺失/畸形结构一律按 0 处理，不抛异常。
+    """
+    if not isinstance(result, dict):
+        return 0
+    data = result.get("data")
+    if not isinstance(data, dict):
+        return 0
+    streams = data.get("result")
+    if not isinstance(streams, list):
+        return 0
+    total = 0
+    for stream in streams:
+        if not isinstance(stream, dict):
+            continue
+        values = stream.get("values")
+        if isinstance(values, list):
+            total += len(values)
+    return total
 
 
 async def generate_alternative(reason: str, action: dict, final_answer: str = "") -> str:

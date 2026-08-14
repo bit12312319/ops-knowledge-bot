@@ -8,11 +8,9 @@ import pytest
 import backend.factory
 from backend.supervisor import action_executor as executor
 
-STATE_FILE = Path(__file__).resolve().parent / ".." / "backend" / "data" / "deployment_state.json"
-
 
 @pytest.fixture()
-def tmp_state(monkeypatch, tmp_path_factory):
+def tmp_state(monkeypatch):
     import tempfile
     tmp = Path(tempfile.mkdtemp(prefix="hitl-test-")) / "deployment_state.json"
     tmp.write_text(json.dumps({
@@ -52,17 +50,43 @@ def test_unknown_action_type_reports_failure(tmp_state):
 
 
 def test_verify_recovery_reports_state_and_loki(monkeypatch, tmp_state):
+    # 真实 query_error_logs 返回 Loki query_range 原生响应，无 summary 键 —— fake 必须用真实结构
     async def fake_loki(service, limit=50):
-        return {"summary": f"{service} 近5分钟无新 ERROR"}
+        return {"data": {"result": [
+            {"stream": {"app": service}, "values": [["t1", "err a"], ["t2", "err b"]]},
+        ]}}
 
-    import backend.supervisor.action_executor as ex
     # verify_recovery 内部 from-import 工具，patch 其来源模块
     import backend.tools.loki_tool
     monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
-    text = asyncio.run(ex.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
     assert "inventory-service" in text
-    assert "近5分钟无新 ERROR" in text
+    assert "2 条" in text
+    assert "查询窗口 24h" in text
     assert "恢复验证" in text
+
+
+def test_verify_recovery_zero_matches(monkeypatch, tmp_state):
+    """result 为空时如实输出 0 条（不带编造文案）。"""
+    async def fake_loki(service, limit=50):
+        return {"data": {"result": []}}
+
+    import backend.tools.loki_tool
+    monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    assert "0 条" in text
+
+
+def test_verify_recovery_loki_failure_is_honest(monkeypatch, tmp_state):
+    """Loki 查询抛异常时如实标注查询失败，不影响结论行。"""
+    async def fake_loki(service, limit=50):
+        raise RuntimeError("loki down")
+
+    import backend.tools.loki_tool
+    monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    assert "查询失败" in text
+    assert "部署状态" in text
 
 
 def test_generate_alternative_uses_llm(monkeypatch, tmp_state):
