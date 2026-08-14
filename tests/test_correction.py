@@ -75,13 +75,23 @@ def test_recall_bubbles_corrections_first(monkeypatch):
 
 
 def test_recall_without_correction_keeps_order(monkeypatch):
+    """无人工纠正时，普通记忆保持检索返回的相对顺序（3 条才能暴露打乱顺序的 bug）。"""
     import asyncio
     from backend.supervisor import memory_recall_node
 
-    items = [{"conversation_id": "a", "created_at": "t1", "fact": "普通记忆一", "sim": 0.9}]
+    items = [
+        {"conversation_id": "a", "created_at": "t1", "fact": "普通记忆一", "sim": 0.9},
+        {"conversation_id": "b", "created_at": "t2", "fact": "普通记忆二", "sim": 0.8},
+        {"conversation_id": "c", "created_at": "t3", "fact": "普通记忆三", "sim": 0.7},
+    ]
     def fake_search(query, exclude_conversation_id=None):
         return items
     monkeypatch.setattr("backend.memory.recall.search_memories", fake_search)
 
     out = asyncio.run(memory_recall_node({"user_query": "q", "conversation_id": "x"}))
-    assert "普通记忆一" in out["recalled_memories"][0]
+    recalled = out["recalled_memories"]
+    assert len(recalled) == 3
+    # sort(key=含【人工纠正】) 对全 False 键是稳定排序：相对顺序必须保持
+    assert "普通记忆一" in recalled[0]
+    assert "普通记忆二" in recalled[1]
+    assert "普通记忆三" in recalled[2]

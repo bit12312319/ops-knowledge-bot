@@ -36,9 +36,12 @@ def temp_data_dirs():
     settings.CONVERSATIONS_DB = str(tmp / "conversations.db")
     settings.CHROMA_PERSIST_DIR = str(tmp / "chroma_db")
 
-    # 重置模块级缓存的 db_path
+    # 重置模块级缓存的 db_path 与 Chroma client：两者都按 settings 懒加载，
+    # 若不重置，settings 改了但缓存仍指向旧路径/旧临时目录，测试之间互相污染
     from backend.memory import store
     store._db_path = None
+    from backend.tools import chroma_tool
+    chroma_tool._client = None
 
     yield tmp
 
@@ -47,3 +50,4 @@ def temp_data_dirs():
     settings.CHROMA_PERSIST_DIR = old["chroma"]
     store._db_path = None
     store._initialized = False
+    chroma_tool._client = None
