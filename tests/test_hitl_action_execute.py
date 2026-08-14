@@ -1,13 +1,11 @@
 """动作执行节点测试 —— interrupt 冻结/续跑、批准执行、拒绝替代、记忆拼接。"""
 import asyncio
 
-import pytest
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 from langgraph.errors import GraphInterrupt
 
-import backend.factory
 import backend.supervisor.nodes as nodes
 from backend.supervisor.models import SupervisorState
 from backend.supervisor import action_execute_node

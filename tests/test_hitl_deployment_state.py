@@ -1,6 +1,5 @@
 """deployment_state.json 契约测试 —— 与 mock 提交链对齐、字段合法。"""
 import json
-from pathlib import Path
 
 from backend.config import settings
 

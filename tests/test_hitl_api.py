@@ -1,8 +1,4 @@
 """HITL API 测试 —— 用 TestClient + 假的 get_graph，验证 resume 接口契约与 stream 兼容。"""
-import asyncio
-import json
-
-import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
