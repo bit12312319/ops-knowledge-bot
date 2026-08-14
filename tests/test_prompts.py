@@ -1,4 +1,4 @@
-"""prompts.py 契约测试：11 个常量可导入、占位符完整、模板可格式化。"""
+"""prompts.py 契约测试：13 个常量可导入、占位符完整、模板可格式化。"""
 
 import backend.prompts as prompts
 
@@ -7,6 +7,7 @@ CONSTANTS = [
     "EXTRACT_PROMPT", "METRICS_SYSTEM_PROMPT", "LOGS_SYSTEM_PROMPT",
     "TRACE_SYSTEM_PROMPT", "CHANGE_SYSTEM_PROMPT", "TOPOLOGY_SYSTEM_PROMPT",
     "HISTORY_SYSTEM_PROMPT", "HISTORY_REWRITE_PROMPT",
+    "ACTION_PROPOSE_PROMPT", "ACTION_REJECT_PROMPT",
 ]
 
 
@@ -36,3 +37,14 @@ def test_extract_memory_uses_central_prompt():
     from backend.memory.extract import EXTRACT_PROMPT as extract_copy
 
     assert extract_copy is prompts.EXTRACT_PROMPT
+
+
+def test_action_propose_prompt_format_ok():
+    text = prompts.ACTION_PROPOSE_PROMPT
+    for ph in ("{user_query}", "{final_answer}"):
+        assert ph in text, f"缺少占位符 {ph}"
+    prompts.ACTION_PROPOSE_PROMPT.format(user_query="q", final_answer="a")
+
+
+def test_action_reject_prompt_nonempty():
+    assert str(prompts.ACTION_REJECT_PROMPT).strip()

@@ -229,3 +229,45 @@ HISTORY_REWRITE_PROMPT = """你是一个运维查询改写器。用户输入的�
 第三方 API 调用超时、请求队列积压。可能由代码变更、大促流量洪峰或正则表达式灾难回溯引发。"
 
 只输出改写后的描述，不要加任何前缀或解释。"""
+
+
+# HITL 动作提案 —— 判断诊断结果是否包含可执行动作（{user_query} {final_answer}）
+ACTION_PROPOSE_PROMPT = """你是一名运维动作提案专家。根据用户问题和最终诊断报告，判断是否有一个明确、可执行的修复动作（回滚/重启）需要人工批准。
+
+## 输入
+用户问题:
+{user_query}
+
+最终诊断报告:
+{final_answer}
+
+## 可执行动作（仅这两种）
+- rollback（回滚）：诊断根因指向某个变更（commit）导致故障，可回滚到该提交的上一版本。
+- restart（重启）：诊断根因指向运行时资源泄漏（如 OOM/连接池耗尽），重启服务可清除。
+
+## 判断规则
+1. has_action 只在该动作明确、单一、属于上列两种时填 true，否则 false。
+2. 闲聊/仅分析/动作模糊或属于多种动作的组合 → has_action=false，不打扰人。
+3. 绝不能编造动作：证据不足时不提动作。
+
+## 输出
+结构化输出 {{has_action, action}}。action 字段：
+- action_type: rollback 或 restart
+- target_service: 故障服务名（如 inventory-service）
+- commit_id: rollback 时填回滚目标 commit（即故障提交的上一版）
+- description: 给人类看的一句话动作说明（为什么做、做什么）
+- risk_level: low | medium | high（按影响面评估）"""
+
+
+# HITL 拒绝替代建议 —— 人拒绝动作后，带拒绝原因生成替代方案（{reason} {action} {final_answer}）
+ACTION_REJECT_PROMPT = """你是一名运维处置专家。工程师拒绝了系统提出的修复动作，请基于拒绝原因给出替代建议。
+
+## 输入
+- 被拒绝的动作: {action}
+- 工程师拒绝原因: {reason}
+- 诊断报告: {final_answer}
+
+## 要求
+1. 替代建议要具体可执行（如"建议分页查询改造后再上线"），不要空泛。
+2. 如实说明：被拒绝的动作不再执行，由工程师或后续流程人工跟进。
+3. 只输出替代建议正文，2-3 句话即可。"""
