@@ -53,3 +53,35 @@ def test_search_recalls_correction(monkeypatch, temp_data_dirs):
     correction.add_correction("c-seed", "payment-service 超时配置错误导致延迟飙升")
     items = search_memories("支付延迟原因", top_k=5, min_sim=0.0)
     assert any("【人工纠正】" in it["fact"] for it in items)
+
+
+def test_recall_bubbles_corrections_first(monkeypatch):
+    """人工纠正记忆必须排在普通记忆前面（Codex 评审：高可信信号不被相似度排序淹没）。"""
+    import asyncio
+    from backend.supervisor import memory_recall_node
+
+    items = [
+        {"conversation_id": "a", "created_at": "t1", "fact": "普通记忆：磁盘 IO 高", "sim": 0.9},
+        {"conversation_id": "b", "created_at": "t2", "fact": "【人工纠正】根因是超时配置", "sim": 0.8},
+        {"conversation_id": "c", "created_at": "t3", "fact": "普通记忆：连接池耗尽", "sim": 0.7},
+    ]
+    def fake_search(query, exclude_conversation_id=None):
+        return items
+    monkeypatch.setattr("backend.memory.recall.search_memories", fake_search)
+
+    out = asyncio.run(memory_recall_node({"user_query": "q", "conversation_id": "x"}))
+    recalled = out["recalled_memories"]
+    assert "【人工纠正】" in recalled[0], "人工纠正记忆必须排最前"
+
+
+def test_recall_without_correction_keeps_order(monkeypatch):
+    import asyncio
+    from backend.supervisor import memory_recall_node
+
+    items = [{"conversation_id": "a", "created_at": "t1", "fact": "普通记忆一", "sim": 0.9}]
+    def fake_search(query, exclude_conversation_id=None):
+        return items
+    monkeypatch.setattr("backend.memory.recall.search_memories", fake_search)
+
+    out = asyncio.run(memory_recall_node({"user_query": "q", "conversation_id": "x"}))
+    assert "普通记忆一" in out["recalled_memories"][0]

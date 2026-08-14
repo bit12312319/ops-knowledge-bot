@@ -135,6 +135,8 @@ async def memory_recall_node(state: SupervisorState) -> dict:
         f"【历史回忆】{item['created_at']} 会话: {item['fact']}"
         for item in items
     ]
+    # 人工纠正记忆置顶（Codex 评审补强）：高可信信号排最前，避免被相似度排序淹没
+    recalled.sort(key=lambda s: "【人工纠正】" in s, reverse=True)
     logger.info("跨会话记忆命中 %d 条", len(recalled))
     return {"recalled_memories": recalled}
 
