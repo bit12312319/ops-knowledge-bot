@@ -276,9 +276,11 @@ async def chat_stream(payload: dict = Body(...)):
             except Exception:
                 pending = None
             if pending:
+                payload = dict(pending)
+                payload["type"] = "approval_pending"
                 yield {
                     "event": "approval_pending",
-                    "data": json.dumps(pending, ensure_ascii=False),
+                    "data": json.dumps(payload, ensure_ascii=False),
                 }
 
             yield {

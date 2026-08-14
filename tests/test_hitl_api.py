@@ -61,3 +61,4 @@ def test_chat_stream_still_works(monkeypatch):
         assert resp.status_code == 200
         body = "".join(resp.iter_text())
     assert "approval_pending" in body
+    assert '"type": "approval_pending"' in body or '"type":"approval_pending"' in body
