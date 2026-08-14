@@ -512,6 +512,30 @@ async def delete_conversation(conversation_id: str):
         return {"status": "deleted", "conversation_id": conversation_id}
 
 
+@app.post("/api/conversations/{conversation_id}/correction")
+async def submit_correction(conversation_id: str, payload: dict = Body(...)):
+    """运维纠正根因结论 → 写回长期记忆（带【人工纠正】标记）。
+
+    会话不存在 → 404；ChromaDB 不可用 → degraded（add_correction 内部已降级不抛）。
+    """
+    corrected = (payload.get("corrected_conclusion") or "").strip()
+    original = (payload.get("original_conclusion") or "").strip()
+    if not corrected:
+        return JSONResponse({"error": "corrected_conclusion is required"}, status_code=400)
+
+    from backend.memory.store import async_get_conversation
+    if await async_get_conversation(conversation_id) is None:
+        return JSONResponse({"error": "conversation not found"}, status_code=404)
+
+    try:
+        from backend.memory.correction import add_correction
+        await asyncio.to_thread(add_correction, conversation_id, corrected, original)
+    except Exception as e:
+        logger.error("写入纠错记忆失败: %s", e)
+        return {"status": "degraded", "message": "记忆写入失败，请检查 ChromaDB"}
+    return {"status": "ok"}
+
+
 # ═══════════════════════════════════════════════════════════
 # Entry
 # ═══════════════════════════════════════════════════════════
