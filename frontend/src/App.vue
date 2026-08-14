@@ -53,7 +53,6 @@ import { ref, computed, onMounted } from 'vue'
 import ChatWindow from './components/ChatWindow.vue'
 import Sidebar from './components/Sidebar.vue'
 import AgentTrace from './components/AgentTrace.vue'
-import ApprovalCard from './components/ApprovalCard.vue'
 import { chatStream, resumeChat } from './api/chat.js'
 import { useConversations } from './composables/useConversations.js'
 
@@ -121,6 +120,10 @@ function handleSend(query) {
   s.workers = []
   s.finalAnswer = ''
   s.degradedWorkers = []
+  // 清除上一轮的审批卡：新查询会 supersede 线程上挂起的 interrupt，
+  // 残留卡片在续跑时会报"无挂起审批"，必须随新查询一起清掉
+  s.pendingAction = null
+  s.pendingQuestion = ''
   s.isRunning = true
   let currentRoundReasoning = ''
 
