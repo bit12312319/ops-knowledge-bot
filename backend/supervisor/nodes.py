@@ -1,7 +1,6 @@
 """Supervisor 行为层 —— 全部图节点 + 条件路由 + prompt 构建辅助。"""
 
 import asyncio
-import inspect
 import logging
 from datetime import datetime, timezone
 from langgraph.types import Send, interrupt  # Send: 并行扇出; interrupt: action_execute 冻结等审批
@@ -244,19 +243,13 @@ async def action_execute_node(state: SupervisorState) -> dict:
 
     # decision = Command(resume=...) 传入的载荷，形如 {"decision": "approve"|"reject", "comment": "..."}
     if isinstance(decision, dict) and decision.get("decision") == "approve":
-        # execute_action 生产为同步（to_thread 防阻塞事件循环）；
-        # 测试会 monkeypatch 成 async，两种形态都兼容（iscoroutinefunction 区分）
-        if inspect.iscoroutinefunction(execute_action):
-            result = await execute_action(action)
-        else:
-            result = await asyncio.to_thread(execute_action, action)
+        result = await asyncio.to_thread(execute_action, action)
         verification = await verify_recovery(action)
         text = result + "\n\n" + verification
     else:
         # 拒绝 或 载荷非法（非 dict/缺 decision）→ 一律走拒绝路径，原因如实记录
         reason = decision.get("comment", "") if isinstance(decision, dict) else "审批载荷异常"
-        # final_answer 第 3 参可选，不传保持与测试 stub 签名兼容
-        alternative = await generate_alternative(reason, action)
+        alternative = await generate_alternative(reason, action, state.get("final_answer", ""))
         text = f"操作已拒绝（原因：{reason or '未说明'}）。\n\n替代建议：{alternative}"
 
     return {

@@ -14,11 +14,11 @@ from backend.supervisor import action_execute_node
 
 
 def _patch_executor(monkeypatch):
-    async def fake_execute(action):
+    def fake_execute(action):  # 生产 execute_action 为同步（节点经 to_thread 调用）
         return "[模拟执行] 已对 inventory-service 执行回滚：abc1234 → b8c3e2f"
-    async def fake_verify(action):
+    async def fake_verify(action):  # 生产 verify_recovery 为 async，节点直接 await
         return "## 恢复验证\n- 状态 healthy"
-    async def fake_alternative(reason, action):
+    async def fake_alternative(reason, action, final_answer=""):  # 生产第 3 参可选
         return "建议分页查询改造后再上线。"
     monkeypatch.setattr(nodes, "execute_action", fake_execute)
     monkeypatch.setattr(nodes, "verify_recovery", fake_verify)
