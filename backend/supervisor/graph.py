@@ -10,6 +10,7 @@ from backend.supervisor.models import SupervisorState
 from backend.supervisor.nodes import (
     memory_recall_node, supervisor_router_node, worker_executor_node,
     signal_extract_node, summary_node, memory_extract_node, route_after_decision,
+    action_propose_node, action_execute_node, route_after_action_propose,
 )
 
 logger = logging.getLogger(__name__)
@@ -20,10 +21,12 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 def build_graph() -> StateGraph:
-    """构建带 ReAct 循环、条件路由和双层记忆的 Supervisor 图。
+    """构建带 ReAct 循环、条件路由、双层记忆和 HITL（人在回路）的 Supervisor 图。
 
     流程：START → memory_recall → supervisor_router → route_after_decision
-          → "summary" → summary → memory_extract → END
+          → "summary" → summary → action_propose → route_after_action_propose
+              → 有动作 → action_execute（interrupt 冻结等审批，续跑后）→ memory_extract → END
+              → 无动作 → memory_extract → END
           → list[Send] → worker_executor（并行）→ 回到 supervisor_router（下一轮）
     """
 
@@ -35,6 +38,8 @@ def build_graph() -> StateGraph:
     builder.add_node("worker_executor", worker_executor_node)
     builder.add_node("signal_extract", signal_extract_node)
     builder.add_node("summary", summary_node)
+    builder.add_node("action_propose", action_propose_node)
+    builder.add_node("action_execute", action_execute_node)
     builder.add_node("memory_extract", memory_extract_node)
 
     # 入口 → 记忆召回 → Supervisor 决策
@@ -48,8 +53,10 @@ def build_graph() -> StateGraph:
     builder.add_edge("worker_executor", "signal_extract")
     builder.add_edge("signal_extract", "supervisor_router")
 
-    # Summary → 记忆抽取 → 结束
-    builder.add_edge("summary", "memory_extract")
+    # Summary → 动作提案（HITL）→ 有动作冻结等审批 / 无动作直接记忆抽取
+    builder.add_edge("summary", "action_propose")
+    builder.add_conditional_edges("action_propose", route_after_action_propose)
+    builder.add_edge("action_execute", "memory_extract")
     builder.add_edge("memory_extract", END)
 
     return builder
