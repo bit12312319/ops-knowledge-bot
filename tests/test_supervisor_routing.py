@@ -41,6 +41,32 @@ def test_empty_workers_degrades_to_summary():
     assert route_after_decision(state) == "summary"
 
 
+def test_unknown_worker_filtered_out():
+    """未知 Worker 类型在派发前被过滤（垃圾拦在派发之前，执行层兜底保留为第二道防线）。
+
+    对应面试/简历点：LLM 拼错的幻影 Worker（log_woker）不进 Send 列表，
+    避免把它发到执行层才发现是未知类型。
+    """
+    state = _decision("call_workers", [
+        {"worker_type": "metrics", "instruction": "x"},
+        {"worker_type": "log_woker", "instruction": "x"},  # LLM 拼错的幻影 Worker
+    ])
+    state["round"] = 1
+    result = route_after_decision(state)
+    assert isinstance(result, list) and len(result) == 1
+    assert result[0].arg["worker_type"] == "metrics"
+
+
+def test_all_unknown_workers_degrade_to_summary():
+    """决策全派未知 Worker → 过滤后无可用 Worker，降级汇总（流程不中断）。"""
+    state = _decision("call_workers", [
+        {"worker_type": "log_woker", "instruction": "x"},
+        {"worker_type": "metrics_agen", "instruction": "x"},
+    ])
+    state["round"] = 1
+    assert route_after_decision(state) == "summary"
+
+
 def test_worker_executor_increments_round_and_records_result(monkeypatch):
     """Worker 完成后必须推进 round 并把结果写回 round_results（否则 router 看不到结果、无法收敛）"""
     import asyncio

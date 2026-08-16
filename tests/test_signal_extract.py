@@ -222,3 +222,60 @@ def test_empty_round_results_returns_empty():
         "change_time_window": None,
     }
     assert _run(state) == {}
+
+
+# ---------------------------------------------------------------------------
+# 信号校验屏障：LLM 提取的服务名写回 State 前过注册表校验
+# ---------------------------------------------------------------------------
+
+def test_hallucinated_service_name_degrades(monkeypatch):
+    """LLM 幻觉出注册表外服务名（foo-service）→ 不写 State，fault_service 保持空，链路继续。
+
+    对应面试/简历点：错误服务名不污染排查链，拓扑按硬门槛跳过，最坏多走一条更宽的查询路。
+    """
+    def extractor(text):
+        return SignalExtraction(fault_service="foo-service", anomaly_time_range=None)
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "trace", "summary": "foo-service 耗时 4.8s"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert "fault_service" not in update, "幻觉服务名不应写回 State"
+    assert update == {}, "该场景不应写入任何信号"
+
+
+def test_short_service_name_normalized_to_canonical(monkeypatch):
+    """LLM 提取短名 inventory → 归一化为注册表规范名 inventory-service 写回。"""
+    def extractor(text):
+        return SignalExtraction(fault_service="inventory", anomaly_time_range=None)
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "trace", "summary": "inventory 耗时 4.8s"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert update.get("fault_service") == "inventory-service"
+
+
+def test_canonical_service_name_still_written(monkeypatch):
+    """注册表内服务名照常写回 —— 校验屏障不影响正常信号传递（Demo 主链路）。"""
+    def extractor(text):
+        return SignalExtraction(fault_service="inventory-service", anomaly_time_range="02:03-02:08")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "trace", "summary": "inventory-service 耗时 4.8s"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert update.get("fault_service") == "inventory-service"
+    assert update.get("anomaly_time_range") == "02:03-02:08"

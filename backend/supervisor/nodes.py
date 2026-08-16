@@ -15,6 +15,7 @@ from backend.supervisor.models import (
     SupervisorState, SupervisorDecision, WorkerAssignment, SignalExtraction,
     ActionProposal,
 )
+from backend.supervisor.service_registry import normalize_service_name
 # 模块级导入便于测试 monkeypatch（TestTask 6 直接替换这三个函数验证批准/拒绝路径）
 from backend.supervisor.action_executor import (
     execute_action, verify_recovery, generate_alternative,
@@ -468,7 +469,13 @@ async def signal_extract_node(state: SupervisorState) -> dict:
 
     update: dict = {}
     if need_fault and extraction.fault_service:
-        update["fault_service"] = extraction.fault_service
+        # 信号校验屏障：写回 State 前过已知服务注册表，防 LLM 幻觉服务名污染排查链。
+        # 命中 → 归一化为规范名写回；未命中 → 降级为空字段（原始线索仍在 round_results 不丢）。
+        normalized = normalize_service_name(extraction.fault_service)
+        if normalized:
+            update["fault_service"] = normalized
+        else:
+            logger.info("信号提取: 服务名 %r 未命中注册表，降级为空字段", extraction.fault_service)
     if need_window and extraction.anomaly_time_range:
         update["anomaly_time_range"] = extraction.anomaly_time_range
     if need_change_window and extraction.change_time_window:
@@ -480,11 +487,11 @@ async def signal_extract_node(state: SupervisorState) -> dict:
 
 
 # ============================================================================
-# 条件路由 —— route_after_decision（合并条件边，Codex 修正）
+# 条件路由 —— route_after_decision（合并条件边）
 # ============================================================================
 
 def route_after_decision(state: SupervisorState) -> str | list[Send]:
-    """Supervisor 决策后的路由 —— 合并条件边（Codex 修正）。
+    """Supervisor 决策后的路由 —— 合并条件边。
 
     返回 "summary" → 单目标路由到汇总节点。
     返回 list[Send] → LangGraph 并行扇出到 N 个 worker_executor 副本。
@@ -515,15 +522,22 @@ def route_after_decision(state: SupervisorState) -> str | list[Send]:
         logger.warning("call_workers 但 workers 列表为空，降级汇总")
         return "summary"
 
+    from backend.agents import WORKER_REGISTRY
+
     sends = []
     current_round = state.get("round", 0)
     for w in workers:
+        wtype = w["worker_type"]
+        # 未知 Worker 类型：派发前过滤，垃圾拦在派发之前（执行层兜底保留为第二道防线）
+        if wtype not in WORKER_REGISTRY:
+            logger.warning("决策含未知 Worker 类型 %s，派发前过滤", wtype)
+            continue
         # 拓扑强依赖故障服务：未确认服务名时跳过，避免无效查询（硬门槛，非 LLM 自觉）
-        if w["worker_type"] == "topology" and not state.get("fault_service"):
+        if wtype == "topology" and not state.get("fault_service"):
             logger.info("fault_service 为空，跳过 topology 查询")
             continue
         sends.append(Send("worker_executor", {
-            "worker_type": w["worker_type"],
+            "worker_type": wtype,
             "instruction": w["instruction"],
             # 带上当前轮次：前端用 (worker_type, round) 唯一定位 Worker 卡片，
             # 否则跨轮同名 Worker（如 Round1/Round2 都有 metrics）会匹配到错误的卡片
