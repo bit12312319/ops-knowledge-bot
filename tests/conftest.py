@@ -21,6 +21,15 @@ if str(ROOT) not in sys.path:
 import backend.config  # noqa: F401,E402
 
 
+@pytest.fixture(autouse=True)
+def _clear_tool_cache():
+    """每个测试后清空工具层哈希缓存，防止 A 测试的缓存漏给 B 测试。"""
+    from backend.tools import base as base_mod
+
+    yield
+    base_mod._tool_cache.clear()
+
+
 @pytest.fixture()
 def temp_data_dirs():
     """把 backend 数据目录指到临时目录（checkpoints/conversations/chroma）。"""

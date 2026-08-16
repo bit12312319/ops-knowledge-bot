@@ -11,11 +11,18 @@ from typing import Any, Callable, Optional, Type
 from pydantic import BaseModel
 from langchain_core.tools import StructuredTool
 from mcp.types import Tool as McpTool
+from backend.config import settings
 from backend.tools.errors import ToolErrorCode
+from backend.tools.short_ttl_cache import ShortTTLCache
 
 logger = logging.getLogger(__name__)
 
 MAX_RESULT_LENGTH = 4000
+
+# 工具层请求哈希短缓存（防重试风暴）：所有工具共享，key 含工具名 → 单汇聚点。
+# Agent 超时重试 + 前端刷新重发 + 多轮重复查询叠加时，窗口内相同查询直接回缓存，
+# 不再放大成 3-5 次打向下游。只读工具缓存返回值天然安全。
+_tool_cache = ShortTTLCache(ttl=settings.TOOL_CACHE_TTL)
 
 
 @dataclass
@@ -95,7 +102,14 @@ class BaseTool(ABC):
     # ------------------------------------------------------------------
 
     async def _run(self, **kwargs: Any) -> str:
-        """供 LangChain / MCP 调用的统一入口"""
+        """供 LangChain / MCP 调用的统一入口（短缓存去重 + 超时/重试/截断）"""
+        # 请求哈希短缓存：工具名 + 参数JSON(排序) 做 key，窗口内相同查询直接回缓存
+        cache_key = f"{self.name}:{json.dumps(kwargs, sort_keys=True, default=str)}"
+        cached = _tool_cache.get(cache_key)
+        if cached is not None:
+            logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
+            return cached
+
         error_code = ToolErrorCode.UNKNOWN
         last_error: Optional[Exception] = None
         for attempt in range(self.config.max_retries + 1):
@@ -105,7 +119,9 @@ class BaseTool(ABC):
                     self.execute(**kwargs),
                     timeout=self.config.timeout,
                 )
-                return self._serialize_result(result)
+                result_str = self._serialize_result(result)
+                _tool_cache.set(cache_key, result_str)  # 只缓存成功结果
+                return result_str
             except asyncio.TimeoutError:
                 logger.warning(
                     "[%s] attempt %d/%d: 超时 (%.1fs)",

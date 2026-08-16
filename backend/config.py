@@ -54,6 +54,10 @@ class Settings:
     # 模拟模式：GitHub 变更查询是否直接用 Mock 数据（跳过真实 API 调用，离线可用）
     GITHUB_MOCK_MODE: bool = os.getenv("GITHUB_MOCK_MODE", "true").lower() in ("1", "true", "yes")
 
+    # 工具层请求哈希短缓存（秒）：窗口内相同参数的只读查询直接回缓存，
+    # 防 Agent 重试 + 前端刷新 + 多轮重复查询叠加成查询风暴打爆下游
+    TOOL_CACHE_TTL: float = float(os.getenv("TOOL_CACHE_TTL", "2.0"))
+
     # RAG retrieval mode: "vector" | "hybrid" | "hybrid_rerank"
     RETRIEVAL_MODE: str = os.getenv("RETRIEVAL_MODE", "hybrid")
     # 检索置信度闸门：最高分低于阈值 → 判定无高置信匹配，不把低分文档喂给 Agent。
