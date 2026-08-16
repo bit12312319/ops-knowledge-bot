@@ -172,6 +172,7 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 | LLM 决策派发未知 Worker 类型（拼错名） | 路由层派发前过滤 + 执行层兜底返回"未知 Worker"降级结果，两道防线，流程不中断 |
 | LLM 信号提取出幻觉服务名 | 信号校验屏障：写回 State 前过已知服务注册表，不匹配降级为空字段（原始线索保留，拓扑硬门槛跳过） |
 | 检索结果置信度过低 | 检索出口置信度闸门：最高分低于阈值 → 返回空 + "历史库无高置信匹配"信号，不把低分文档喂给 Agent（稠密/精排两套阈值分开标定） |
+| 重复查询风暴（重试+刷新+多轮叠加） | 工具层请求哈希短缓存（`short_ttl_cache`）：调用入口按"工具名+参数JSON"窗口内去重，只缓存成功结果，防一次查询放大成 3-5 次打向下游 |
 | 全部 Worker 失败 | SUMMARY_PROMPT 要求输出"诊断数据不足，请检查基础设施健康状况"，避免编造答案 |
 
 ---
@@ -514,6 +515,7 @@ ops-knowledge-bot/
 │   │   ├── __init__.py
 │   │   ├── base.py                  # BaseTool 基类（LangChain / MCP 双导出）
 │   │   ├── registry.py              # ToolRegistry + 按 Worker 分组的工具列表
+│   │   ├── short_ttl_cache.py       # 工具层请求哈希短缓存（防重试风暴，TTL 窗口去重）
 │   │   ├── prometheus_tool.py       # Prometheus 指标查询
 │   │   ├── loki_tool.py             # Loki 日志查询
 │   │   ├── jaeger_tool.py           # Jaeger trace 查询
