@@ -56,6 +56,12 @@ class Settings:
 
     # RAG retrieval mode: "vector" | "hybrid" | "hybrid_rerank"
     RETRIEVAL_MODE: str = os.getenv("RETRIEVAL_MODE", "hybrid")
+    # 检索置信度闸门：最高分低于阈值 → 判定无高置信匹配，不把低分文档喂给 Agent。
+    # 稠密分数(1-dist)与精排分数是两个分布，不能用一个阈值通吃，分开标定。
+    # 实测分布（本地 100 案例）：相关 top-1 稠密分 0.72~0.79、无关 0.34~0.45 → 默认 0.5 卡在空档
+    RETRIEVAL_DENSE_CONFIDENCE: float = float(os.getenv("RETRIEVAL_DENSE_CONFIDENCE", "0.5"))
+    # 精排分数默认 0.2：精排模型未本地缓存，未实测标定，上线前需按分数分布调整
+    RETRIEVAL_RERANK_CONFIDENCE: float = float(os.getenv("RETRIEVAL_RERANK_CONFIDENCE", "0.2"))
 
     # 服务
     HOST: str = os.getenv("HOST", "0.0.0.0")

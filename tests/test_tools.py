@@ -38,3 +38,31 @@ def test_execute_signature_used_for_schema():
     schema = tool.to_langchain_tool().args_schema.model_json_schema()
     assert sig.parameters == {}, f"get_cpu_usage 不应有参数，实际 {sig.parameters}"
     assert schema["properties"] == {}, f"无参工具 schema 应为空，实际 {schema['properties']}"
+
+
+def test_search_history_cases_returns_no_high_confidence_signal(monkeypatch):
+    """置信度闸门判定无高置信匹配（管线返回空）→ 工具返回显式信号，不返回空列表。
+
+    对应面试/简历点：低置信文档不喂给 Agent 强行推理，历史 Worker 明确报告无匹配，
+    汇总时不会把历史案例当依据，结论完全落在实时观测数据上。
+    """
+    import backend.tools.chroma_tool as ct
+
+    class FakePipeline:
+        def search(self, query, top_k=None):
+            return []
+
+    class FakeCollection:
+        pass
+
+    class FakeClient:
+        def get_collection(self, name, embedding_function=None):
+            return FakeCollection()
+
+    monkeypatch.setattr(ct, "_get_retrieval_pipeline", lambda collection: FakePipeline())
+    monkeypatch.setattr(ct, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(ct, "get_embedding_function", lambda: object())
+
+    result = ct.search_history_cases("某个与知识库无关的问题")
+    assert len(result) == 1
+    assert result[0].get("no_high_confidence") is True

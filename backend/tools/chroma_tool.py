@@ -86,6 +86,9 @@ def _get_retrieval_pipeline(collection):
             return items
 
         config = RetrievalConfig.from_mode(settings.RETRIEVAL_MODE)
+        # 检索置信度闸门：从 settings 注入阈值（稠密/精排两个分布分开标定）
+        config.dense_confidence_threshold = settings.RETRIEVAL_DENSE_CONFIDENCE
+        config.rerank_confidence_threshold = settings.RETRIEVAL_RERANK_CONFIDENCE
 
         reranker = None
         if config.mode == RetrievalMode.HYBRID_RERANK:
@@ -144,6 +147,10 @@ def search_history_cases(query: str, n_results: int = 5) -> list[dict]:
         pipeline = _get_retrieval_pipeline(collection)
         if pipeline is not None:
             results = pipeline.search(query, top_k=n_results)
+            if not results:
+                # 检索置信度闸门：无高置信匹配 → 返回显式信号，不把低分文档喂给 Agent
+                # 汇总时历史 Worker 明确报告无匹配，结论完全落在实时观测数据上
+                return [{"no_high_confidence": True, "hint": "历史库无高置信匹配，诊断结论完全落在实时观测数据上"}]
             cases = []
             for r in results:
                 cases.append({

@@ -30,6 +30,11 @@ class RetrievalConfig:
     top_k: int = 5
     oversampling_factor: int = 3      # 过采样倍数：实际召回数 = top_k * oversampling_factor
     rrf_k: int = 60                   # RRF 公式中的 k
+    # 检索置信度闸门：最高分低于阈值 → 判定无高置信匹配，返回空（不喂低质量文档给 Agent）。
+    # 稠密分数(1-dist)与精排分数是两个分布，必须分别用各自阈值（面试回答的核心区分）。
+    # 默认 None 表示闸门关闭；应用层（chroma_tool）从 settings 注入 0.5 / 0.2。
+    dense_confidence_threshold: Optional[float] = None   # 向量/混合模式：稠密相似度阈值
+    rerank_confidence_threshold: Optional[float] = None  # 精排模式：精排分数阈值
 
     @classmethod
     def from_mode(cls, mode_str: str) -> "RetrievalConfig":
@@ -57,6 +62,7 @@ def reciprocal_rank_fusion(
     """
     rrf_scores: Dict[str, float] = {}
     doc_contents: Dict[str, str] = {}
+    dense_scores: Dict[str, float] = {}  # 稠密相似度，置信度闸门的数据来源
 
     for rank, item in enumerate(sparse_results, start=1):
         doc_id = item["id"]
@@ -69,12 +75,18 @@ def reciprocal_rank_fusion(
         rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k + rank)
         if doc_id not in doc_contents:
             doc_contents[doc_id] = item.get("content", "")
+        dense_scores[doc_id] = item.get("score")  # 同文档出现在稀疏+稠密时取稠密分
 
     sorted_ids = sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True)
     top_k = min(top_k, len(sorted_ids))
 
     return [
-        {"id": doc_id, "score": score, "content": doc_contents[doc_id]}
+        {
+            "id": doc_id,
+            "score": score,
+            "dense_score": dense_scores.get(doc_id),
+            "content": doc_contents[doc_id],
+        }
         for doc_id, score in sorted_ids[:top_k]
     ]
 
@@ -95,12 +107,15 @@ class RetrievalPipeline:
         self.config = config or RetrievalConfig()
 
     def search(self, query: str, top_k: Optional[int] = None) -> List[Dict]:
-        """执行检索"""
+        """执行检索（末尾过置信度闸门，低置信返回空）"""
         k = top_k if top_k is not None else self.config.top_k
         mode = self.config.mode
 
         if mode == RetrievalMode.VECTOR:
-            return self._dense_retrieve(query, k)
+            results = self._dense_retrieve(query, k)
+            for r in results:
+                r.setdefault("dense_score", r.get("score"))
+            return self._apply_confidence_gate(results, use_rerank_score=False)
 
         # 混合检索：稀疏 + 密集，分别过采样
         oversample = k * self.config.oversampling_factor
@@ -115,8 +130,38 @@ class RetrievalPipeline:
         # 可选：Cross-Encoder 精排
         if mode == RetrievalMode.HYBRID_RERANK and self._reranker is not None:
             fused = self._reranker.rerank(query, fused, top_k=k)
+            return self._apply_confidence_gate(fused, use_rerank_score=True)
 
-        return fused
+        return self._apply_confidence_gate(fused, use_rerank_score=False)
+
+    def _apply_confidence_gate(self, results: List[Dict], use_rerank_score: bool) -> List[Dict]:
+        """置信度闸门：最高分低于阈值 → 返回空，不把低质量文档喂给下游。
+
+        精排模式用精排分数（score），其余模式用稠密相似度（dense_score）。
+        分数缺失（纯 BM25 命中）→ 无法判断，保守放行不误杀。
+        """
+        if not results:
+            return results
+        threshold = (
+            self.config.rerank_confidence_threshold if use_rerank_score
+            else self.config.dense_confidence_threshold
+        )
+        if threshold is None:
+            return results
+
+        top_score = (
+            results[0].get("score") if use_rerank_score
+            else results[0].get("dense_score", results[0].get("score"))
+        )
+        if top_score is None:
+            return results
+        if top_score < threshold:
+            logger.info(
+                "检索置信度闸门: 最高分 %.4f < 阈值 %.4f，判定无高置信匹配，返回空",
+                top_score, threshold,
+            )
+            return []
+        return results
 
     def _dense_retrieve(self, query: str, top_k: int) -> List[Dict]:
         """密集检索：支持 callable 或带 search() 的对象"""
