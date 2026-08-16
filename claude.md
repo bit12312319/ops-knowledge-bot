@@ -26,15 +26,18 @@
 ## 核心架构：Supervisor 多 Agent 模式
 
 ```
-用户提问 → FastAPI → Supervisor Agent（LangGraph）
+用户提问 → FastAPI → LangGraph 图（Supervisor 多 Agent，LLM 驱动的轮次循环，最多 3 轮）
+   Round 循环：Supervisor 决策节点（LLM）→ 并行扇出 Worker → 信号提取 → 回到决策节点
                         ├── Worker 1: 指标分析 Agent → Prometheus（Docker 真实数据）
                         ├── Worker 2: 日志分析 Agent → Loki（Docker + 模拟日志）
                         ├── Worker 3: 链路追踪 Agent → Jaeger（Docker + 模拟 trace）
-                        ├── Worker 4: 变更审查 Agent → GitHub API（真实调用）
-                        ├── Worker 5: 历史案例 Agent → ChromaDB RAG（真实数据）
+                        ├── Worker 4: 变更审查 Agent → GitHub API（默认 Mock，可切真实）
+                        ├── Worker 5: 历史案例 Agent → ChromaDB RAG（真实数据，100+ 案例）
                         └── Worker 6: 资源拓扑 Agent → 模拟拓扑 JSON
                                 ↓
-                        汇总答案 → 返回前端
+                        汇总节点 → 综合研判 → 动作提案（HITL）
+                        可执行动作 → interrupt() 冻结等人审批 → 批准模拟执行+验证 / 拒绝替代建议
+                        记忆抽取 → 返回前端
 ```
 
 ---
@@ -52,123 +55,123 @@ class SupervisorState(TypedDict):
     # 对话历史（自动追加，add_messages 处理合并）
     messages: Annotated[List[BaseMessage], add_messages]
 
-    # 用户原始提问
+    # 用户原始提问 + 会话标识
     user_query: str
+    conversation_id: Optional[str]
+    conversation_summary: Optional[str]        # 本会话滚动摘要（短期记忆）
+    recalled_memories: Optional[list]          # 跨会话回忆（长期记忆）
 
-    # 意图分类结果（决定路由到哪些 Worker）
-    intent: Optional[str]                # "metrics" | "logs" | "trace" | "change" | "history" | "topology" | "multi"
-
-    # 各 Worker 返回的中间结果
+    # 各 Worker 返回的中间结果 + 是否已分发标记
     metrics_result: Optional[str]
     logs_result: Optional[str]
     trace_result: Optional[str]
     change_result: Optional[str]
     history_result: Optional[str]
     topology_result: Optional[str]
-
-    # Worker 执行顺序 / 并行组
-    worker_plan: Optional[List[str]]     # 例如 ["metrics||trace", "logs", "change", "topology||history"]
+    metrics_available: bool
+    logs_available: bool
+    trace_available: bool
+    change_available: bool
+    history_available: bool
+    topology_available: bool
 
     # 最终综合分析结果
     final_answer: Optional[str]
 
-    # 错误降级标记
-    degraded_workers: Optional[List[str]]  # 记录哪些 Worker 挂了，用了降级数据
+    # 错误降级标记（累积 + 去重 reducer）
+    degraded_workers: Annotated[list, _add_degraded_workers]
 
-    # 异常时间窗口（Metrics Agent 发现后，传递给 Logs/Trace Agent 缩小检索范围）
-    anomaly_time_range: Optional[dict]     # {"start": "2026-08-01T02:03:00Z", "end": "2026-08-01T02:08:00Z"}
+    # 跨 Agent 信号字段 —— 每轮由信号提取节点（LLM）从 Worker 结果中抽取，
+    # 写回后注入下一轮决策 prompt 驱动查询缩小范围；空是合法信号不是错误
+    anomaly_time_range: Optional[str]          # 异常时间窗口，如 "02:03-02:08"
+    fault_service: Optional[str]               # 故障服务名，如 "inventory-service"
+    change_time_window: Optional[str]          # 变更时间窗口
 
-    # 故障服务名（Trace/Logs Agent 发现后，传递给 Topology Agent 查依赖，也传给 Change Agent 查该服务的变更记录）
-    fault_service: Optional[str]           # "inventory-service"
-
-    # 变更时间窗口（Change Agent 发现后，传递给 Logs/Trace Agent 做变更前后日志对比）
-    change_time_window: Optional[dict]     # {"start": "2026-08-01T01:52:00Z", "end": "2026-08-01T02:10:00Z"}
+    # 轮次循环控制（round 用 max reducer，-1 哨兵表示新查询开始重置为 0）
+    round: Annotated[int, _max_round]                    # 当前轮次，最多 3 轮收敛
+    round_results: Annotated[list, _add_round_results]   # 累积的 Worker 结果摘要（每轮 [:300]）
+    supervisor_decision: Optional[dict]        # 本轮 LLM 的结构化决策（next_action + workers）
+    worker_type: Optional[str]                 # 并行扇出时单个 Worker 实例的输入
+    instruction: Optional[str]                 # Supervisor 下发给 Worker 的查询指令
 ```
 
-### 路由逻辑（Supervisor 决策表）
+### 路由逻辑（LLM 决策驱动的轮次循环）
 
-Supervisor 使用 **LLM 意图分类 + 规则路由** 混合模式。先由 LLM 对用户提问做意图分类（支持多标签），再根据下表决定调用哪些 Worker、串行还是并行：
-
-| 用户提问特征 | 意图标签 | 调用 Worker | 执行模式 |
-|---|---|---|---|
-| "CPU/内存/延迟/错误率" | `metrics` | Worker 1 | 单独调用 |
-| "报错/异常/崩溃日志" | `logs` | Worker 2 | 单独调用 |
-| "请求慢/调用链" | `trace` | Worker 3 | 单独调用 |
-| "谁改了/部署/配置变更" | `change` | Worker 4 | 单独调用 |
-| "以前遇到过/历史案例" | `history` | Worker 5 | **追加调用**（几乎每次都要，作为参考） |
-| "影响哪些服务/依赖" | `topology` | Worker 6 | 单独调用 |
-| "为什么延迟飙升/排查故障" | `multi` | Worker 1 + 3 + 5 | **并行**（Metrics + Trace 同时查，History 追加） |
-| "这次部署后出了什么问题" | `multi` | Worker 4 + 2 + 5 | **串行**（先查变更时间窗口 → 再查该窗口内日志） |
-
-**设计原则**：
-- **History Agent (Worker 5) 几乎每次追加调用** —— 检索历史类似案例作为参考，成本低、价值高
-- **Metrics + Trace 可并行** —— 排查延迟问题时两者无依赖关系，各自独立查询后汇总
-- **Change → Logs 可串行** —— 先拿到变更时间窗口，再在该窗口内查日志，减少无效检索
-- **Topology 在确定故障服务后才调用** —— 依赖 Trace/Logs 的分析结果，输入是 `fault_service`
-
-**复合模式（先并行后串行）**：排查类问题最常见的执行模式，上面的简单路由表不覆盖。实际流程为：
+Supervisor 的编排**不是静态路由表**——代码里没有 worker_plan 字段。实际是 **LLM 每轮决策 + 确定性兜底** 的 ReAct 轮次循环：
 
 ```
-Step 1: 意图分类 → "multi"（排查类问题）
-        │
-Step 2: ⚡ 并行组 [Worker 1 (Metrics) || Worker 3 (Trace)]
-        │  └── 两者无依赖，同时执行
-        │  └── 输出: anomaly_time_range + fault_service
-        │
-Step 3: 🔗 串行组（信息驱动）
-        ├── Worker 2 (Logs)     ← 接收 anomaly_time_range + fault_service
-        ├── Worker 4 (Change)   ← 接收 anomaly_time_range + fault_service
-        ├── Worker 6 (Topology) ← 接收 fault_service
-        └── Worker 5 (History)  ← 不依赖上游，追加检索
-        │  └── 这一组 Worker 可以部分并行（Logs + Change 都只依赖 Step 2 的输出）
-        │     但 Topology 依赖 Logs/Trace 确认的 fault_service
-        │
-Step 4: Supervisor 汇总所有结果 → 综合研判
+START → memory_recall（跨会话记忆召回）
+      → supervisor_router（LLM 决策节点：每轮决定 call_workers / summarize，并给出 workers 列表）
+      → route_after_decision（条件边）
+          ├─ summarize        → summary → memory_extract → END
+          └─ call_workers     → Send[] 并行扇出 → worker_executor ×N
+                               → signal_extract（LLM 抽取信号字段写回 State）
+                               → 回到 supervisor_router（下一轮，最多 3 轮）
 ```
 
-> **面试要点**：Workers 不是无脑全并行。并行组（Step 2）解决"找线索"问题，串行组（Step 3）解决"沿着线索深挖"问题。这种分阶段执行是 Supervisor 模式的核心价值，面试时重点讲这一点。
+**每轮 LLM 做什么**：用结构化输出返回 `next_action` + `workers`（worker_type + instruction）+ `reasoning`。调度提示词里的策略：
+- **Round 0（信息收集）**：派 1-3 个最相关的 Worker 并行查。延迟/性能 → metrics + trace；报错/异常 → logs；变更相关 → change；**history 只在 Round 0 调用**，后续不重复。
+- **发现线索后**：上一轮找到异常时间窗口/故障服务，就在指令中指定，缩小搜索范围。三档降级：有服务名 → 精确查该服务；无服务名但有时间窗口 → 查入口网关该窗口内错误日志（反向定位）；都没有 → 全局错误聚合。
+- **汇总时机**：信息足够就 summarize；没有发现异常也应在 1-2 轮后汇总。
+
+**确定性兜底（防止 LLM 失控）**：
+1. **结构化输出失败**：重试 2 次，仍失败 → 关键词判断运维问题 → 默认派 metrics + logs + history。
+2. **Round 0 守卫**：LLM 首轮误判为 summarize、且问题含运维关键词 → 规则强制派默认 Worker。
+3. **拓扑硬门槛**：LLM 决策含 topology 但 `fault_service` 为空 → 路由层直接跳过（硬规则，非 LLM 自觉）。
+4. **轮次上限**：round ≥ 3 强制汇总，几何上保证不无限循环。
+5. **扇出为空**：决策为 call_workers 但过滤后无 Worker 可派 → 降级汇总。
+6. **未知 Worker 名过滤**：决策派发不在 WORKER_REGISTRY 的 Worker 类型（如 LLM 拼错 `log_woker`）→ 路由层派发前拦截 + 执行层兜底返回降级结果，两道防线。
+7. **信号校验屏障**：LLM 提取的服务名写回 State 前过已知服务注册表（拓扑全量服务名），精确接受 / 模糊归一化 / 不匹配降级为空字段（原始线索保留，拓扑硬门槛自动跳过）。
+
+> **面试要点**：Workers 不是无脑全并行，也不是写死的流程，而是 **"LLM 每轮动态决策 + 并行扇出 + 信号驱动的串行深挖 + 确定性兜底"**。LLM 负责开放性的"派谁、查什么"；规则负责硬性的"能不能查、什么时候必须停"。能用确定性逻辑解决的问题，就不该交给概率。
 
 ### Worker 间信息传递（关键：多 Agent 协作 vs 分别干活）
 
-这是 Supervisor 模式最有价值的部分。多个 Agent 不是各自独立查询然后拼答案，而是 **前面的发现驱动后面的查询方向**：
+这是 Supervisor 模式最有价值的部分。多个 Agent 不是各自独立查询然后拼答案，而是 **前面的发现驱动后面的查询方向**。实现靠三个跨 Agent 信号字段 + 每轮循环里的信号提取节点：
 
 ```
-Step 2: ⚡ 并行组（找线索，无依赖）
+Round 0（LLM 决策并行扇出，找线索，无依赖）
   Metrics Agent                       Trace Agent
-  query_promql(p99)                   search_traces("payment-service")
+  query_prometheus(p99)               search_jaeger_traces("payment-service")
      │ 发现 p99=5.2s                      │ 发现 inventory-service 耗时 4.8s
      │ 输出 anomaly_time_range            │ 输出 fault_service
      └──────────┬─────────────────────────┘
                 ▼
-Step 3: 🔗 串行组（沿线索深挖，接收上游数据）
-  ├── Logs Agent                         ← anomaly_time_range + fault_service
-  │     └── 在 02:03-02:08 窗口内检索 inventory-service 的 ERROR 日志
-  ├── Change Agent                       ← anomaly_time_range
-  │     └── 查 01:52 前后的 inventory-service 部署/提交记录
-  │     └── 输出 change_time_window → 可再传给 Logs/Trace 做变更前后对比
-  ├── Topology Agent                     ← fault_service
-  │     └── 分析 inventory-service 的上下游依赖
-  └── History Agent                      ← 不依赖上游，用 user_query 检索
-        └── 检索类似历史案例
+信号提取节点（LLM 从本轮 Worker 结果摘要中抽取信号，写回 State）
+  · 只填空字段（字段已有值不覆盖，后续轮次可补填）
+  · 无明确证据不填（绝不脑补），提取失败静默降级不影响图继续执行
+  · 服务名过信号校验屏障（service_registry）：精确/模糊归一化命中才写 State，幻觉服务名降级为空字段，防止污染排查链
+                ▼
+Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带信号缩小范围）
+  ├── Logs Agent      ← 指令带 anomaly_time_range + fault_service → 查该窗口该服务 ERROR
+  ├── Change Agent    ← 指令带 anomaly_time_range → 查该窗口前后提交/发版记录
+  ├── Topology Agent  ← 指令带 fault_service → 查上下游依赖（fault_service 为空则硬门槛跳过）
+  └── History Agent   ← 只在 Round 0 调用，不依赖上游，用改写后的 query 检索
                 │
                 ▼
-Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终答案
+第 3 轮强制汇总 → Supervisor 综合研判 → 生成最终答案 → 记忆抽取
 ```
 
-**信息传递字段**（在 State Schema 中定义）：
-- `anomaly_time_range`: Metrics → Logs / Trace / Change（缩小时间范围）
-- `fault_service`: Trace → Logs / Topology / Change（锁定故障服务）
-- `change_time_window`: Change → Logs / Trace（变更前后日志对比，可选第二轮调用）
+**信息传递字段**（在 State Schema 中定义，每轮由信号提取节点自动填充、下一轮自动注入决策 prompt）：
+- `anomaly_time_range`: Metrics / Logs 发现 → 传给 Logs / Trace / Change（缩小时间范围）
+- `fault_service`: Trace / Logs 定位 → 传给 Logs / Topology / Change（锁定故障服务）
+- `change_time_window`: Change 发现 → 传给 Logs / Trace（变更前后日志对比）
 
 ### 错误降级策略
 
 | 故障场景 | 降级策略 |
 |---|---|
-| Prometheus 不可达 | Metrics Agent 返回"指标查询失败"，Supervisor 跳过该 Worker，其他 Worker 继续 |
-| Loki 无匹配日志 | Logs Agent 返回空结果，提示"该时间窗口内无异常日志" |
-| GitHub API 限流 | Change Agent 使用本地缓存的最近变更记录 |
-| 某 Worker 超时（>30s） | Supervisor 标记 `degraded_workers`，不等待该 Worker，用已有结果生成回答 |
-| 全部 Worker 失败 | 返回"当前无法完成诊断，请手动检查各系统"，避免编造答案 |
+| Prometheus 不可达 | Metrics Agent 查询失败 → 返回 `[metrics_agent 执行失败...]`，汇总节点标注 `[数据缺失]`，其他 Worker 继续 |
+| Loki 无匹配日志 | Logs Agent 返回空结果，如实说明该时间窗口内无异常日志 |
+| GitHub API 不可用/限流 | `GITHUB_MOCK_MODE=true`（默认）直接用 Mock 数据；关闭后 API 失败也自动落到 Mock |
+| BGE-M3 嵌入模型不可用 | 知识库检索返回提示；跨会话记忆检索降级为空，不崩主流程 |
+| LLM 决策失败（限流/5xx/格式校验） | 结构化输出重试 2 次 → 关键词规则兜底，默认派 metrics + logs + history |
+| LLM 误判（首轮直接汇总） | Round 0 守卫：问题含运维关键词则规则强制派默认 Worker |
+| LLM 决策含 topology 但无 `fault_service` | 路由层硬门槛跳过拓扑，避免无效查询 |
+| 扇出后无 Worker 可派 | 降级直接进汇总节点 |
+| LLM 决策派发未知 Worker 类型（拼错名） | 路由层派发前过滤 + 执行层兜底返回"未知 Worker"降级结果，两道防线，流程不中断 |
+| LLM 信号提取出幻觉服务名 | 信号校验屏障：写回 State 前过已知服务注册表，不匹配降级为空字段（原始线索保留，拓扑硬门槛跳过） |
+| 全部 Worker 失败 | SUMMARY_PROMPT 要求输出"诊断数据不足，请检查基础设施健康状况"，避免编造答案 |
 
 ---
 
@@ -176,46 +179,44 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 
 ### Worker 1：指标分析 Agent（Metrics Agent）
 - **职责**: 检测时序数据（CPU/内存/延迟/错误率）的异常拐点
-- **工具**: Prometheus HTTP API（直接查询 PromQL）
+- **工具**: Prometheus HTTP API + Node Exporter（Docker 真实监控本机）
 - **工具签名**:
-  - `query_promql(promql: str, time_range: str) -> dict` — 执行 PromQL 查询，返回时序数据
-  - `get_alert_rules() -> list` — 获取当前活跃的告警规则列表
-  - `get_metric_metadata(metric_name: str) -> dict` — 获取指标的类型和描述信息
-- **实现**: Docker prom/prometheus 监控本机，100% 真实数据
+  - `get_cpu_usage() -> dict` — 当前 CPU 使用率（所有核心）
+  - `get_memory_usage() -> dict` — 当前内存使用率（百分比）
+  - `query_prometheus(promql: str) -> dict` — 执行自定义 PromQL 查询（磁盘、网络、IO 等）
+  - `query_prometheus_range(promql: str, start, end, step) -> dict` — 时间范围内的指标数据
+- **实现**: Docker prom/prometheus + node-exporter 监控本机，100% 真实数据
 - **触发场景**: 用户问 "CPU 为什么突然飙升"、"检查一下内存使用"
 
 ### Worker 2：日志分析 Agent（Logs Agent）
 - **职责**: 从日志中提取高频错误堆栈和异常模式
 - **工具**: Loki HTTP API（LogQL 查询）
 - **工具签名**:
-  - `query_logql(logql: str, time_range: str = None) -> dict` — 执行 LogQL 查询，支持时间范围过滤
-  - `get_error_summary(time_range: str) -> dict` — 按错误类型聚合，返回 Top N 高频错误
-  - `get_service_logs(service_name: str, time_range: str) -> list` — 按服务名过滤日志
-  - **接收上游**: 如果 State 中有 `anomaly_time_range`，自动缩小检索窗口；如果有 `fault_service`，优先检索该服务日志
+  - `query_loki(logql: str, limit: int = 100) -> dict` — 执行 LogQL 查询（注意：不要用裸 `{}` 作 selector）
+  - `query_error_logs(service: str = "") -> dict` — 查询所有含错误/异常/崩溃的日志，可指定服务名
+  - **接收上游**: Supervisor 下发的指令会携带 `anomaly_time_range` / `fault_service`，按该窗口该服务缩小检索范围
 - **实现**: Docker grafana/loki，启动时灌入模拟日志数据
 - **触发场景**: 用户问 "最近有什么错误日志"、"查一下这个报错"
 
 ### Worker 3：链路追踪 Agent（Trace Agent）
 - **职责**: 分析调用链，定位故障服务/接口
-- **工具**: Jaeger HTTP API
+- **工具**: Jaeger HTTP API（UI 16686 / gRPC 16685）
 - **工具签名**:
-  - `search_traces(service_name: str, time_range: str, min_duration: str = "1s") -> list` — 按服务名和时间范围搜索 trace
+  - `search_jaeger_traces(service: str, limit: int = 20) -> dict` — 搜索指定服务 trace（模拟数据仅 payment-service / inventory-service / gateway 有）
   - `get_trace_detail(trace_id: str) -> dict` — 获取单个 trace 的完整 span 树（含每个 span 耗时）
-  - `find_slowest_span(trace_id: str) -> dict` — 定位 trace 中最慢的 span
-  - **接收上游**: 如果 State 中有 `anomaly_time_range`，优先检索该时间窗口内的 trace
+  - **接收上游**: Supervisor 下发的指令携带 `anomaly_time_range`，优先检索该时间窗口内的 trace
 - **实现**: Docker jaegertracing/all-in-one，使用模拟 trace 数据
-- **触发场景**: 用户问 "这次请求慢在哪个环节"
+- **触发场景**: 用户问 "这次请求慢在哪个环节"；注意 504 这类网关超时可能查不到调用链（请求未进后端，故障服务名为空）
 
 ### Worker 4：变更审查 Agent（Change Agent）
-- **职责**: 查询告警前 1 小时内的代码部署、配置变更
-- **工具**: GitHub REST API（真实调用）
+- **职责**: 查询告警前 N 小时内的代码提交、发版记录
+- **工具**: GitHub REST API（默认 Mock，可切真实）
 - **工具签名**:
-  - `get_recent_commits(repo: str, time_range: str) -> list` — 获取指定时间范围内的 commit 列表
-  - `get_commit_diff(commit_sha: str) -> str` — 获取某次 commit 的变更内容 diff
-  - `get_recent_deployments(repo: str, time_range: str) -> list` — 获取最近部署事件（GitHub Deployments API / 或 CI pipeline 记录）
-  - **输出传递**: 返回的 `change_time_window` 传递给 Logs/Trace Agent，做变更前后对比
-- **实现**: 直接 HTTP 请求 GitHub API
-- **触发场景**: 用户问 "最近谁改了代码"、"有没有配置变更"
+  - `get_recent_commits(owner: str, repo: str, hours: int = 1) -> dict` — 最近 N 小时提交记录（Mock 仓库：payment-service / inventory-service / order-service / gateway）
+  - `get_recent_releases(owner: str, repo: str, count: int = 5) -> dict` — 最近发版/发布记录
+  - **输出传递**: 发现的 `change_time_window` 会被信号提取节点抽取，传递给 Logs/Trace 做变更前后对比
+- **实现**: `GITHUB_MOCK_MODE=true`（默认）直接用内置 Mock 数据（相对时间生成，离线可用）；关闭后先调 GitHub API、失败自动落回 Mock
+- **触发场景**: 用户问 "最近谁改了代码"、"有没有配置变更"；模拟环境不反问用户仓库名，优先查与排查最相关的服务
 
 ### Worker 5：历史案例检索 Agent（History Agent / RAG）
 - **职责**: RAG 检索历史事故记录，提供参考修复方案
@@ -224,8 +225,9 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 - **检索架构**: 插件化多阶段检索管线（RetrievalPipeline），稀疏检索 + 稠密检索 + RRF 融合 + Cross-Encoder 重排序
 - **选型理由**: 运维领域中英术语混杂（Prometheus、Loki、CPU throttling 等英文术语 + 中文案例描述），纯向量检索对精确术语匹配（如 "OOM"、"heap space"）召回不稳定。混合检索互补：BM25 处理精确关键词匹配，BGE-M3 处理语义相似，RRF 融合两者，Cross-Encoder 做最终精排
 - **工具签名**:
-  - `search_similar_cases(query: str, top_k: int = 5) -> list` — 向量相似度检索，返回最相关的历史案例及修复方案
-  - `get_case_detail(case_id: str) -> dict` — 获取案例全文（含根因、修复步骤、复盘记录）
+  - `search_knowledge_base(query: str, n_results: int = 5) -> dict` — 混合检索历史案例（BM25 + 向量 + RRF + 可选重排），返回最相关案例
+  - **Query Rewriting**: 检索前先用 LLM 把简短问题扩展为详细故障描述，提升命中率（LLM 不可用时用原问题兜底）
+  - **轮次限制**: `max_round=0` —— History 只在 Round 0 调用，后续轮次自动跳过（避免重复检索）
 - **RAG 检索管线设计**:
 
 ```
@@ -274,18 +276,18 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
   - **Stage 3 (RRF 融合)**: 对 BM25 和 BGE-M3 各自返回的 top-K×N 结果做 Reciprocal Rank Fusion，取交集/并集后按加权排名合并。k 参数默认 60
   - **Stage 4 (Cross-Encoder 重排序)**: 使用 `BAAI/bge-reranker-v2-m3` 对候选集逐对打分，精排后输出最终结果。重排序模块设计为可插拔接口，初期已实现但在小数据量场景可配置跳过（性能考虑）
   - **分块策略**: 按事故案例整条切分（每条案例一个 chunk），不做滑动窗口（文档量小，避免碎片化）
-  - **知识库**: 自建 20+ 条运维事故案例 JSON/Markdown + 结构化字段
+  - **知识库**: 自建 100+ 条运维事故案例 JSON + 结构化字段
   - **评估**: 因文档量小，暂不引入 MRR/命中率等量化指标；通过 Demo 脚本人工抽样验证
-- **实现**: pip install chromadb sentence-transformers，自建 20+ 条运维事故案例文档，注意：切换嵌入模型后需重建向量索引
-- **触发场景**: 几乎每次查询都会调用，作为参考
+- **实现**: pip install chromadb sentence-transformers，自建 100+ 条运维事故案例文档，注意：切换嵌入模型后需重建向量索引
+- **触发场景**: 排查类问题 Round 0 由 LLM 派发，作为参考
 
 ### Worker 6：资源拓扑 Agent（Topology Agent）
 - **职责**: 分析故障服务依赖的上/下游，判断故障传播路径
 - **工具**: 本地模拟拓扑 JSON 文件（未来可扩展为从 Prometheus `up` 查询实时构建拓扑）
 - **工具签名**:
-  - `get_service_dependencies(service_name: str) -> dict` — 查询指定服务的上下游依赖关系
-  - `get_impact_analysis(service_name: str) -> dict` — 分析服务故障的影响范围（哪些下游会受影响）
-  - **接收上游**: 依赖 State 中的 `fault_service`（由 Logs/Trace Agent 发现），不独立运行
+  - `get_service_topology() -> dict` — 加载完整微服务拓扑图（依赖关系、调用链）
+  - 额外绑定 `search_knowledge_base`，可结合历史案例给出更有针对性的建议
+  - **接收上游**: 依赖 State 中的 `fault_service`；路由层有**硬门槛**——`fault_service` 为空时跳过拓扑（非 LLM 自觉），服务名后续轮次补上后仍可再派
 - **实现**: 手工编写一个微服务拓扑关系图（JSON），Agent 读取分析
 - **设计意图**: 展示 Agent 间信息传递 —— Topology Agent 不直接对应用户提问，而是接受其他 Worker 发现的故障服务名作为输入
 - **触发场景**: 用户问 "这个服务挂了会影响哪些下游"（显式触发），或在故障排查中 Supervisor 自动调用（隐式触发，当 `fault_service` 非空时）
@@ -304,55 +306,55 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 ### 完整排查链路（展示多 Agent 协作）
 
 ```
-1. Supervisor 意图分类 → "multi"（延迟飙升 = Metrics + Trace 并行 + History 追加）
-   worker_plan = ["metrics||trace", "history"]   # || 表示并行组
+1. Supervisor 决策节点（LLM）判断这是排查类问题 → Round 0 并行扇出（延迟类倾向 metrics + trace，history 追加）
 
-2. ⚡ 并行组执行：
+2. Round 0 并行执行（找线索，无依赖）：
    ├── Worker 1 (Metrics Agent)
-   │   └── query_promql("histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))")
+   │   └── query_prometheus("histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))")
    │       → CPU 正常 45%，内存正常 62%，但支付服务 p99=5.2s（基线 200ms）
-   │       → 异常时间窗口 anomaly_time_range = 02:03-02:08
+   │       → 发现异常时间窗口 anomaly_time_range = 02:03-02:08
    │
-   └── Worker 3 (Trace Agent)
-       └── search_traces("payment-service", "02:03-02:08", min_duration="3s")
-           → 发现慢 trace: payment-service → inventory-service 耗时 4.8s（占 96%）
-           → 定位故障服务 fault_service = "inventory-service"
+   ├── Worker 3 (Trace Agent)
+   │   └── search_jaeger_traces("payment-service")
+   │       → 发现慢 trace: payment-service → inventory-service 耗时 4.8s（占 96%）
+   │       → 定位故障服务 fault_service = "inventory-service"
+   │
+   └── Worker 5 (History Agent)
+       └── search_knowledge_base(改写后的查询) → 命中 inventory OOM 相关案例
 
-3. 🔗 信息传递后串行执行：
+3. 信号提取节点（LLM）从本轮结果摘要抽出 anomaly_time_range + fault_service，写回 State
+   ↓ 下一轮决策 prompt 注入"已确认线索"
+
+4. Round 1 沿线索深挖（LLM 决定，指令携带信号缩小范围）：
    ├── Worker 2 (Logs Agent)
-   │   └── get_service_logs("inventory-service", "02:03-02:08")
+   │   └── query_error_logs("inventory-service") 带 02:03-02:08 窗口
    │       → 高频错误: "java.lang.OutOfMemoryError: Java heap space"
    │       → 堆栈指向 /api/inventory/check-stock 接口
    │
    ├── Worker 4 (Change Agent)
-   │   └── get_recent_commits("inventory-service", "01:00-02:10")
-   │       → 发现 commit abc123: "refactor: 优化库存查询，改用全量加载到内存"
-   │       → 提交人: @zhangsan，时间: 01:52
+   │   └── get_recent_commits("demo", "inventory-service")
+   │       → 发现 commit abc1234: "refactor: 优化库存查询，改用全量加载到内存（疑似引发 OOM）"
+   │       → 提交人: @zhangsan，时间: 2 小时前（与故障窗口吻合）
    │
-   ├── Worker 6 (Topology Agent)
-   │   └── get_impact_analysis("inventory-service")
-   │       → 上游: payment-service（当前慢）、order-service
-   │       → 下游: warehouse-service（受影响）、notification-service
-   │       → 结论: 库存服务故障影响支付 + 订单 + 仓库通知
-   │
-   └── Worker 5 (History Agent)
-       └── search_similar_cases("inventory OOM 全量加载内存")
-           → 检索到案例 #14: "2025-11-03 订单服务因全量查询导致 OOM"
-           → 修复方案: 改回分页查询 + 增加 heap dump 监控
+   └── Worker 6 (Topology Agent)   ← fault_service 已确认，硬门槛放行
+       └── get_service_topology() → 分析 inventory-service 依赖
+           → 上游: payment-service（当前慢）、order-service
+           → 下游: warehouse-service（受影响）、notification-service
+           → 结论: 库存服务故障影响支付 + 订单 + 仓库通知
 
-4. Supervisor 综合研判 → 生成最终答案：
-   "支付系统延迟飙升的根因是 inventory-service 在 01:52 部署的 commit abc123
+5. 信息足够（或 round ≥ 3）时 Supervisor 强制汇总 → 综合研判 → 生成最终答案：
+   "支付系统延迟飙升的根因是 inventory-service 在约 2 小时前部署的 commit abc1234
     将库存查询改为全量加载到内存，导致 Java heap OOM。
     inventory-service 的上游包括 payment-service 和 order-service，
     下游影响 warehouse-service 和 notification-service。
-    建议立即回滚 commit abc123，参考历史案例 #14 改为分页查询方案。"
+    建议立即回滚 commit abc1234，参考历史案例改为分页查询方案。"
 ```
 
 ### Demo 展示要点（面试时引导面试官关注）
 
 | 展示点 | 对应的 Agent 能力 |
 |---|---|
-| Supervisor 自动判断"延迟飙升"需要并行查 Metrics + Trace | **LLM 意图分类 + 路由决策** |
+| Supervisor 判断"延迟飙升"是排查类问题 → Round 0 并行扇出 Metrics + Trace | **LLM 决策 + 并行扇出** |
 | Metrics 发现时间窗口 → 传给 Logs/Trace 缩小范围 | **Agent 间信息传递**（非各自独立查询） |
 | Trace 定位到 inventory-service → 传给 Topology 查依赖 | **Agent 链式调用** |
 | Change Agent 发现部署记录 → 时间与故障窗口吻合 | **变更与故障的关联分析** |
@@ -369,8 +371,8 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 | Worker 1: Metrics | Docker Prometheus 监控本机 | ✅ 100% 真实 |
 | Worker 2: Logs | Docker Loki + 灌入模拟日志 | ✅ 真实系统 + 模拟数据 |
 | Worker 3: Trace | Docker Jaeger + 模拟 trace | ⚠️ 真实系统 + 模拟数据 |
-| Worker 4: Change | GitHub API | ✅ 100% 真实 |
-| Worker 5: History | ChromaDB + 自建知识库 | ✅ 100% 真实 |
+| Worker 4: Change | GitHub API（`GITHUB_MOCK_MODE=true` 默认 Mock，可切真实） | ⚠️ 默认 Mock 数据 |
+| Worker 5: History | ChromaDB + 自建知识库（100+ 案例） | ✅ 100% 真实 |
 | Worker 6: Topology | 模拟拓扑 JSON | ⚠️ 纯模拟数据 |
 
 ### 模拟数据生成策略
@@ -382,12 +384,12 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 | **Loki (模拟日志)** | Python 脚本在 Loki 启动后通过 HTTP `/loki/api/v1/push` 批量灌入 | 覆盖 5 个微服务的 INFO/WARN/ERROR 日志，包含 OOM 堆栈、DB 超时、Nginx 502 等典型故障模式，时间跨度 7 天 |
 | **Jaeger (模拟 trace)** | 预生成 JSON 格式的 trace 数据，通过 Jaeger HTTP API 批量导入（或使用 `otel-cli` 生成 demo trace） | 3 条正常 trace（p99 < 200ms）+ 2 条故障 trace（payment-service→inventory-service 耗时 4.8s，含完整 span 树），与模拟日志中的故障时间对齐 |
 | **Topology (模拟拓扑)** | 手写 JSON 文件 `topology.json` | 6 个微服务（payment / order / inventory / warehouse / notification / gateway）的依赖关系图，含端口、协议、健康检查端点 |
-| **ChromaDB (知识库)** | Python 脚本从 `data/knowledge_base/` 读取 Markdown/JSON 文档，embedding 后写入 ChromaDB | 20+ 条运维事故案例（OOM / CPU 飙升 / 磁盘满 / 网络超时 / DB 死锁等），每条含标题、症状、根因、修复步骤、标签 |
+| **ChromaDB (知识库)** | Python 脚本从 `data/knowledge_base/` 读取 JSON 文档，embedding 后写入 ChromaDB（collection `ops_history`） | 100+ 条运维事故案例（OOM / CPU 飙升 / 磁盘满 / 网络超时 / DB 死锁 / K8s / 缓存 / 安全等），每条含标题、症状、根因、修复步骤、标签 |
 
 **关联性设计**（关键）：
 - 模拟日志中 inventory-service 的 OOM 时间线与模拟 trace 中 inventory-service 变慢在 **同一时间窗口（02:03-02:08）**
-- 知识库中的案例 #14（"全量加载导致 OOM"）的 `tags` 包含 `["OOM", "inventory", "全量查询"]`，与 Demo 场景的故障特征匹配
-- GitHub 变更记录指向同一 repo 的 commit abc123
+- 知识库中的库存 OOM 案例（如 `case_001_oom_inventory`）与 Demo 场景的故障特征匹配（OOM / inventory / 全量查询）
+- GitHub 变更记录指向同一 repo 的 commit abc1234（inventory-service 全量加载改动的 Mock 提交）
 
 
 ### 工程架构亮点（简历向）
@@ -412,41 +414,62 @@ Step 4: Supervisor 汇总所有 Worker 结果 → 综合研判 → 生成最终�
 
 ### SSE 流式推送（企业级关键特性）
 
-Agent 工作流执行可能持续 30 秒以上，不能让用户盯着空白屏幕。使用 LangGraph 的 `astream_events` 实现：
+Agent 工作流执行可能持续几十秒，不能让用户盯着空白屏幕。使用 LangGraph 的 `astream_events`（version="v2"）+ `sse-starlette` 实现：
 
 ```python
-# FastAPI 后端 —— SSE 端点
-@app.get("/chat/stream")
-async def chat_stream(query: str):
+# FastAPI 后端 —— SSE 端点（POST /api/chat/stream）
+@app.post("/api/chat/stream")
+async def chat_stream(payload: dict):
     async def event_generator():
-        async for event in supervisor_graph.astream_events(
-            {"user_query": query}, version="v2"
-        ):
-            if event["event"] == "on_chain_start":
-                # 推送: "正在调用 Worker 1 (Metrics Agent)..."
-                yield f"data: {json.dumps({'type': 'worker_start', 'name': event['name']})}\n\n"
+        async for event in graph.astream_events(initial_state, config=config, version="v2"):
+            if event["event"] == "on_chain_start" and event["name"] == "worker_executor":
+                # 推送: Worker 开始（worker_type + round + instruction）
+                yield {"event": "worker_start", "data": json.dumps(...)}
             elif event["event"] == "on_chain_end":
-                # 推送: "Worker 1 返回: CPU 正常，p99=5.2s"
-                yield f"data: {json.dumps({'type': 'worker_done', 'output': event['data']['output']})}\n\n"
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+                if event["name"] == "worker_executor":
+                    # 推送: Worker 返回结果
+                    yield {"event": "worker_done", "data": json.dumps(...)}
+                elif event["name"] == "summary":
+                    # 推送: 最终诊断报告
+                    yield {"event": "final_answer", "data": json.dumps(...)}
+    return EventSourceResponse(event_generator())
 ```
 
-- 前端使用 `EventSource` 接收 SSE，右侧面板实时更新 Worker 状态（执行中 / 已完成 / 返回结果）
+**实际推送的事件类型**：
+- `memory_recall` — 开始检索跨会话记忆
+- `round_start` / `round_end` — 第 N 轮开始 / 结束（round_end 含 LLM 决策理由 reasoning）
+- `worker_start` / `worker_done` — Worker 开始（worker_type + round + instruction）/ 返回结果
+- `final_answer` — 最终诊断报告（含 degraded_workers 标记）
+- `memory_extract` — 记忆抽取完成
+- `ping` — 每 15s 心跳，防止长 LLM 调用期间连接被代理断开（最多 30 分钟）
+
+- 前端使用 `EventSource` 接收 SSE，右侧面板实时更新 Worker 状态与轮次进度
 - 避免 WebSocket 的额外复杂度，SSE 足够覆盖单向推送需求
 
-### 人在回路（Human-in-the-Loop）
+### 人在回路（Human-in-the-Loop）—— 已实现（模拟执行 + 真实验证）
 
-变更审查等涉及破坏性操作建议的场景，使用 LangGraph 的 `interrupt_before` 机制：
+> ⚠️ 边界诚实标注：Demo 只在**模拟部署环境**执行动作（写 `backend/data/deployment_state.json`），绝不触碰真实 Docker/系统；恢复验证会**重查真实观测数据**（Loki/Prometheus）并如实呈现，禁止 LLM 编造"已恢复"。真实环境只需把执行器替换为 Docker/CI 接口。
 
-```python
-# Supervisor 图中定义中断点
-supervisor_graph.compile(
-    checkpointer=SqliteSaver.from_conn_string("checkpoints.db"),
-    interrupt_before=["action_node"]  # 在给出"建议回滚"等操作建议前暂停
-)
+系统在汇总出诊断报告后，新增 **动作提案 + 动作执行** 两个节点：当诊断结果含可执行动作（回滚/重启）时，图用 LangGraph 原生 `interrupt()` **动态冻结**整张工作流，把待审批动作提交给人；人批准/拒绝后，通过 `Command(resume=...)` 从同一检查点精确续跑：
+
+```
+summary（诊断报告）
+  → action_propose（LLM 结构化：has_action + action）
+      ├─ has_action=False → memory_extract → END（闲聊/无可执行动作，不打扰人）
+      └─ has_action=True  → action_execute
+                             └─ interrupt() ⏸️ 冻结整张图，等待人工审批
+                                ├─ 批准 → 模拟执行（回滚/重启）+ 重查真实观测验证 → memory_extract → END
+                                └─ 拒绝 → 记录拒绝原因 + LLM 生成替代方案 → memory_extract → END
 ```
 
-用户批准后才继续执行，体现企业级安全设计。
+- **新增接口**：`POST /api/chat/resume`（请求体 `{conversation_id, decision: approve|reject, comment?}`）—— 用 `Command(resume=...)` + 同一 `thread_id` 续跑被中断的图
+- **中断与续跑机制**：首次流跑到 `interrupt()` 抛 `GraphInterrupt` 静默结束，流结束后用 `graph.aget_state()` 检查挂起审批，命中则推送 `approval_pending` 事件（载荷在 `snapshot.tasks[0].interrupts[0].value`）；续跑流推送 `action_result` 事件
+- **模拟执行器**：`backend/supervisor/action_executor.py` —— rollback 翻转 `current_commit → previous_commit`、restart 刷新部署时间，均写 `backend/data/deployment_state.json`（线程锁防并发）；`verify_recovery()` 重查 Loki/Prometheus 真实观测如实呈现
+- **拒绝反馈重规划**：拒绝时带原因让 LLM 生成替代建议（`ACTION_REJECT_PROMPT`），是面试亮点"拒绝后带反馈重规划"
+- **记忆闭环**：`action_result` 拼接进记忆抽取，跨会话记忆捕获"诊断 → 执行动作 → 验证结论"完整闭环
+- **错误降级**：action_propose LLM 失败重试 2 次后默认 `has_action=False` 不弹审批；resume 会话不存在返回 404；执行器 IO 失败如实记录
+
+> **面试要点**：这是 LangGraph 检查点续跑的深水区——用 `interrupt()` **动态暂停**（非 `interrupt_before` 静态指定），图状态持久化到检查点，人几分钟后回来也能从同一位置无缝续跑。
 
 ---
 
@@ -454,41 +477,62 @@ supervisor_graph.compile(
 
 ```
 ops-knowledge-bot/
-├── claude.md                        # 本需求文档
-├── docker-compose.yml               # Prometheus + Loki + Jaeger 一键启动
+├── CLAUDE.md                        # 本需求文档
+├── docker-compose.yml               # Prometheus + node-exporter + Loki + Jaeger 一键启动
 ├── requirements.txt                 # Python 依赖
 ├── .env                             # API Key 等环境变量
 ├── backend/
-│   ├── main.py                      # FastAPI 入口
-│   ├── config.py                    # 全局配置
-│   ├── supervisor.py                # Supervisor Agent（LangGraph 图定义）
-│   ├── workers/
-│   │   ├── __init__.py
+│   ├── main.py                      # FastAPI 入口（SSE 流式 + REST + 会话管理）
+│   ├── config.py                    # 全局配置（.env 读取）
+│   ├── factory.py                   # LLM 实例工厂 + 通用 Function Calling 执行器
+│   ├── prompts.py                   # 集中管理 11 个 Prompt
+│   ├── supervisor/                  # Supervisor 包（models / nodes / service_registry / graph）
+│   │   ├── __init__.py              # 公共接口重新导出
+│   │   ├── models.py                # State Schema + Pydantic 决策模型 + Reducer
+│   │   ├── nodes.py                 # 图节点：router / signal_extract / worker_executor / summary / 记忆节点
+│   │   ├── service_registry.py      # 信号校验屏障：已知服务注册表 + 服务名归一化
+│   │   └── graph.py                 # 图装配与编译（AsyncSqliteSaver 检查点）
+│   ├── agents/                      # 6 个 Worker Agent（BaseAgent + WORKER_REGISTRY 注册）
+│   │   ├── __init__.py              # Worker 注册表
+│   │   ├── base.py                  # BaseAgent 基类（统一 LLM 调用 + 工具循环 + 错误兜底）
 │   │   ├── metrics_agent.py         # Worker 1: 指标分析
 │   │   ├── logs_agent.py            # Worker 2: 日志分析
 │   │   ├── trace_agent.py           # Worker 3: 链路追踪
 │   │   ├── change_agent.py          # Worker 4: 变更审查
-│   │   ├── history_agent.py         # Worker 5: 历史案例 RAG
+│   │   ├── history_agent.py         # Worker 5: 历史案例 RAG（query rewriting + 轮次限制）
 │   │   └── topology_agent.py        # Worker 6: 资源拓扑
-│   ├── tools/
+│   ├── tools/                       # 工具层（ToolRegistry 统一注册，@tool_action）
 │   │   ├── __init__.py
-│   │   ├── prometheus_tool.py       # Prometheus PromQL 查询工具
-│   │   ├── loki_tool.py             # Loki LogQL 查询工具
-│   │   ├── jaeger_tool.py           # Jaeger trace 查询工具
-│   │   ├── github_tool.py           # GitHub 变更查询工具
-│   │   └── chroma_tool.py           # ChromaDB 检索工具
-│   ├── rag/
+│   │   ├── base.py                  # BaseTool 基类（LangChain / MCP 双导出）
+│   │   ├── registry.py              # ToolRegistry + 按 Worker 分组的工具列表
+│   │   ├── prometheus_tool.py       # Prometheus 指标查询
+│   │   ├── loki_tool.py             # Loki 日志查询
+│   │   ├── jaeger_tool.py           # Jaeger trace 查询
+│   │   ├── github_tool.py           # GitHub 变更查询（Mock / 真实双模式）
+│   │   ├── chroma_tool.py           # ChromaDB 检索（混合检索管线入口）
+│   │   └── topology_tool.py         # 加载模拟拓扑 JSON
+│   ├── rag/                         # 混合检索管线（BM25 + 向量 + RRF + 重排）
 │   │   ├── __init__.py
-│   │   ├── document_loader.py       # 文档加载与切分
-│   │   ├── retrieval_pipeline.py    # 插件化检索管线（BM25 + 向量 + RRF + 重排）
+│   │   ├── document_loader.py       # 文档加载与切分（整条案例一个 chunk）
+│   │   ├── retrieval_pipeline.py    # 插件化检索管线 + RetrievalConfig + RRF
 │   │   ├── bm25_retriever.py        # BM25 稀疏检索器（jieba 分词 + 倒排索引）
-│   │   ├── reranker.py              # Cross-Encoder 重排序器（可插拔接口）
+│   │   ├── reranker.py              # Cross-Encoder 重排序器（可插拔）
 │   │   └── vector_store.py          # ChromaDB 向量存储管理
+│   ├── memory/                      # 双层记忆（跨会话召回 + 每轮抽取）
+│   │   ├── __init__.py
+│   │   ├── recall.py                # 跨会话记忆检索（ChromaDB conversation_memories）
+│   │   ├── extract.py               # LLM 抽取关键事实 + 更新摘要
+│   │   └── store.py                 # SQLite 会话存储（消息 + 每轮 Worker 摘要）
 │   └── data/
-│       ├── mock_logs/               # 模拟日志数据
-│       ├── mock_traces/             # 模拟 trace 数据
+│       ├── knowledge_base/          # 100+ 条历史案例 JSON（用于 RAG）
 │       ├── topology.json            # 模拟服务拓扑
-│       └── knowledge_base/          # 历史案例知识库文档（用于 RAG）
+│       ├── chroma_db/               # ChromaDB 持久化目录（运行时生成）
+│       ├── checkpoints.db           # LangGraph 检查点（SQLite）
+│       └── conversations.db         # 会话记录（SQLite）
+├── scripts/
+│   └── mock_data/                   # 模拟数据生成脚本（Loki 日志灌入等）
+│       ├── generate_mock_data.py
+│       └── case_generators.py
 ├── frontend/
 │   ├── package.json
 │   ├── vite.config.js
@@ -497,57 +541,60 @@ ops-knowledge-bot/
 │       ├── main.js                  # Vue 入口
 │       ├── App.vue                  # 根组件
 │       ├── api/
-│       │   └── chat.js              # 与后端 API 通信
+│       │   └── chat.js              # 与后端 API 通信（SSE）
 │       ├── components/
 │       │   ├── ChatWindow.vue       # 聊天窗口组件
 │       │   ├── ChatMessage.vue      # 单条消息组件
-│       │   └── AgentTrace.vue       # Agent 执行过程可视化面板
+│       │   ├── AgentTrace.vue       # Agent 执行过程可视化面板
+│       │   └── Sidebar.vue          # 会话侧边栏
+│       ├── composables/
+│       │   └── useConversations.js  # 会话列表/加载组合式函数
 │       └── styles/
 │           └── main.css             # 全局样式
 └── docker/
     ├── prometheus.yml               # Prometheus 配置
-    ├── loki-config.yml              # Loki 配置
-    └── promtail-config.yml          # Promtail 配置（日志采集）
+    └── loki-config.yml              # Loki 配置
 ```
 
 ---
 
-## 开发阶段划分
+## 开发阶段划分（已完成状态）
 
-### Phase 1: 基础设施 + State Schema（Week 1）
-- [ ] Docker Compose 搭建 Prometheus + Loki + Jaeger
-- [ ] ChromaDB 搭建 + BGE-M3 嵌入模型配置（替代默认英文模型）+ 知识库文档编写（20+ 条运维案例）
-- [ ] BM25 倒排索引构建（jieba 分词 + rank_bm25）
-- [ ] RRF 融合层实现 + ChromaDB 混合检索集成
-- [ ] FastAPI 后端骨架 + LangGraph Supervisor 骨架 + State Schema 定义（`SupervisorState` TypedDict）
-- [ ] Supervisor 路由逻辑实现（LLM 意图分类 + 规则路由表）
-- [ ] LLM 对接（OpenAI/DeepSeek API）
-- [ ] Vue 3 + Element Plus 前端骨架 + SSE 流式接收
+### Phase 1: 基础设施 + State Schema
+- [x] Docker Compose 搭建 Prometheus + node-exporter + Loki + Jaeger
+- [x] ChromaDB 搭建 + BGE-M3 嵌入模型配置（替代默认英文模型）+ 知识库文档编写（100+ 条运维案例）
+- [x] BM25 倒排索引构建（jieba 分词 + rank_bm25）
+- [x] RRF 融合层实现 + ChromaDB 混合检索集成
+- [x] FastAPI 后端骨架 + LangGraph Supervisor 骨架 + State Schema 定义（`SupervisorState` TypedDict）
+- [x] Supervisor 调度逻辑实现 —— 演进为 **LLM 每轮决策 + 信号提取 + 规则兜底** 的轮次循环（最初是静态路由表，已重构）
+- [x] LLM 对接（OpenAI/DeepSeek API，默认 DeepSeek）
+- [x] Vue 3 + Element Plus 前端骨架 + SSE 流式接收
 
-### Phase 2: 重排序 + Metrics + Change（Week 2）
-- [ ] Cross-Encoder 重排序模块（`bge-reranker-v2-m3`），可插拔接口 + 配置开关
-- [ ] Worker 5（History Agent / RAG）— 最先做：知识库 embedding→ChromaDB 入库，检索 + 返回
-- [ ] Worker 1（Metrics Agent）— 对接 Prometheus PromQL 查询 + 异常检测
-- [ ] Worker 4（Change Agent）— 对接 GitHub REST API 查询提交/部署记录
+### Phase 2: 重排序 + Metrics + Change
+- [x] Cross-Encoder 重排序模块（`bge-reranker-v2-m3`），可插拔接口 + 配置开关（默认 hybrid，重排可选）
+- [x] Worker 5（History Agent / RAG）— 知识库 embedding→ChromaDB 入库，混合检索 + query rewriting
+- [x] Worker 1（Metrics Agent）— 对接 Prometheus PromQL 查询 + 异常检测
+- [x] Worker 4（Change Agent）— 对接 GitHub 变更查询（Mock / 真实双模式）
 
-### Phase 3: 模拟数据 + Logs + Trace（Week 3）
-- [ ] 模拟数据生成脚本：Loki 日志灌入 + Jaeger trace 导入（注意关联性设计）
-- [ ] Worker 2（Logs Agent）— 对接 Loki LogQL + 错误聚合
-- [ ] Worker 3（Trace Agent）— 对接 Jaeger trace 查询 + 慢 span 定位
+### Phase 3: 模拟数据 + Logs + Trace
+- [x] 模拟数据生成脚本（scripts/mock_data/）：Loki 日志灌入等
+- [x] Worker 2（Logs Agent）— 对接 Loki LogQL + 错误聚合
+- [x] Worker 3（Trace Agent）— 对接 Jaeger trace 查询 + 慢 span 定位
 
-### Phase 4: 信息传递 + Topology + 联调（Week 4）
-- [ ] Worker 6（Topology Agent）— 模拟拓扑数据 + 依赖分析
-- [ ] Worker 间信息传递实现（`anomaly_time_range` / `fault_service` 字段传递）
-- [ ] Supervisor 并行/串行调度逻辑完善
-- [ ] 右侧面板 Agent 执行过程可视化（SSE 实时更新）
-- [ ] 前后端联调
+### Phase 4: 信息传递 + Topology + 联调
+- [x] Worker 6（Topology Agent）— 模拟拓扑数据 + 依赖分析
+- [x] Worker 间信息传递实现（`anomaly_time_range` / `fault_service` / `change_time_window` 信号字段 + 信号提取节点）
+- [x] Supervisor 轮次循环调度逻辑（并行扇出 + 信号驱动的串行深挖 + 最多 3 轮）
+- [x] 右侧面板 Agent 执行过程可视化（SSE 实时更新）
+- [x] 前后端联调
 
-### Phase 5: 企业级特性 + Demo 打磨（Week 5+）
-- [ ] 人在回路（`interrupt_before`）—— 变更回滚等操作建议前暂停等待确认
+### Phase 5: 企业级特性 + Demo 打磨
+- [x] 人在回路（`interrupt()` + 审批续跑）—— summary 后插入动作提案/执行节点，批准后模拟执行 + 重查真实观测验证，拒绝则生成替代建议（见 spec 2026-08-14）
 - [ ] 检索质量评估脚本（人工抽样 + MRR/NDCG 记录，为后续迭代留基准）
-- [ ] 错误降级：Worker 超时/不可达时的 fallback 策略
-- [ ] 面试 Demo 脚本准备（按文档中的排查链路完整跑通）
-- [ ] 错误处理、边界情况
-- [ ] UI/UX Pro Max 设计审核
+- [x] 错误降级：LLM 决策失败 / Worker 失败 / 嵌入模型不可用等 fallback 策略
+- [x] 双层记忆：跨会话记忆召回 + 每轮关键事实抽取
+- [x] 会话管理：会话列表 / 详情 / 删除（ChromaDB → SQLite → 检查点 顺序清理）
+- [x] 面试 Demo 脚本准备（按文档中的排查链路完整跑通）
+- [x] 错误处理、边界情况
 
-> **简历亮点**: RAG 模块从纯向量检索升级为 BM25+向量混合检索+Cross-Encoder 重排序的插件化管线，展示对信息检索系统的深入理解和企业级工程抽象能力
+> **简历亮点**: RAG 模块从纯向量检索升级为 BM25+向量混合检索+Cross-Encoder 重排序的插件化管线；编排从静态路由表演进为 LLM 决策驱动的轮次循环，展示对 Supervisor 模式和检索工程的深入理解。
