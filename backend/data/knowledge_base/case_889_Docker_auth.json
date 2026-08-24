@@ -1,0 +1,28 @@
+{
+  "id": "case-889",
+  "title": "auth-service Dockerfile 基础镜像变更导致缺系统库",
+  "date": "2022-01-22",
+  "severity": "P1",
+  "affected_services": [
+    "auth-service"
+  ],
+  "symptoms": [
+    "CrashLoopBackOff",
+    "error loading shared libraries: libssl.so.1.1",
+    "旧版正常新版无法启动"
+  ],
+  "root_cause": "FROM openjdk:11-jre-slim 自动拉最新，底层从 Debian 10 升 12，libssl 1.1→3.0，BouncyCastle 不兼容",
+  "fix_steps": [
+    "锁定镜像 digest: FROM openjdk@sha256:...",
+    "临时 apt-get install libssl1.1",
+    "升级 BouncyCastle 兼容 3.0",
+    "CI 镜像 digest 校验"
+  ],
+  "tags": [
+    "Docker",
+    "基础镜像",
+    "系统库",
+    "CrashLoopBackOff"
+  ],
+  "lessons_learned": "基础镜像必须锁定版本 digest"
+}

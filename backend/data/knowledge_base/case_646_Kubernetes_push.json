@@ -1,0 +1,29 @@
+{
+  "id": "case-646",
+  "title": "push-service liveness probe 误杀导致 Pod 反复重启",
+  "date": "2022-02-15",
+  "severity": "P1",
+  "affected_services": [
+    "push-service"
+  ],
+  "symptoms": [
+    "push-service Pod RESTARTS 不断增加",
+    "Liveness probe failed: HTTP 503",
+    "服务无法 Ready"
+  ],
+  "root_cause": "liveness 检查 /health 依赖数据库，DB 抖动返回 503→K8s 杀 Pod→重启又连 DB→循环",
+  "fix_steps": [
+    "liveness 改查 /ping（不依赖外部）",
+    "readiness 查 /health（不可用时摘流量）",
+    "failureThreshold=5, timeoutSeconds=10",
+    "startup probe: initialDelaySeconds=60"
+  ],
+  "tags": [
+    "Kubernetes",
+    "liveness",
+    "Pod重启",
+    "健康检查",
+    "push-service"
+  ],
+  "lessons_learned": "liveness 不能依赖外部组件"
+}

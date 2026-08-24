@@ -1,0 +1,28 @@
+{
+  "id": "case-977",
+  "title": "refund-service 告警风暴导致关键告警被淹没",
+  "date": "2021-03-12",
+  "severity": "P2",
+  "affected_services": [
+    "refund-service"
+  ],
+  "symptoms": [
+    "短时间收到 5000+ 条告警",
+    "P0 故障混在 P3 中",
+    "运维无法快速定位问题"
+  ],
+  "root_cause": "微服务架构下下游故障导致上游级联告警，一个根因触发上百条告警，关键告警被淹没",
+  "fix_steps": [
+    "告警分级: P0 电话+短信 P1 IM P2 邮件",
+    "告警收敛: 同一根因合并为一条",
+    "AlertManager group_by 聚合相关告警",
+    "定期告警演练验证通路"
+  ],
+  "tags": [
+    "监控",
+    "告警风暴",
+    "AlertManager",
+    "refund-service"
+  ],
+  "lessons_learned": "告警需要分级和收敛机制"
+}

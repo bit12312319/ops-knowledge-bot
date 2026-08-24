@@ -1,0 +1,28 @@
+{
+  "id": "case-317",
+  "title": "promotion-service 日志级别误设 DEBUG 撑爆磁盘",
+  "date": "2025-04-25",
+  "severity": "P1",
+  "affected_services": [
+    "promotion-service"
+  ],
+  "symptoms": [
+    "磁盘 24 小时内从 30% 升至 100%",
+    "日志目录占用 200GB，写入速度 100MB/min"
+  ],
+  "root_cause": "开发动态调日志为 DEBUG 排查问题后忘改回 INFO，DEBUG 量是 INFO 的 40 倍",
+  "fix_steps": [
+    "find /var/log -name '*.log' -mtime +1 -delete",
+    "日志级别改回 INFO + 配置变更审计",
+    "logrotate: maxsize 1G, rotate 7, compress",
+    "日志级别变更自动告警"
+  ],
+  "tags": [
+    "磁盘满",
+    "日志",
+    "DEBUG",
+    "logrotate",
+    "promotion-service"
+  ],
+  "lessons_learned": "生产日志级别变更需审批和自动回滚"
+}

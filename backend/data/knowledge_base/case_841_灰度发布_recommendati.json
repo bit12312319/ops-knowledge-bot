@@ -1,0 +1,29 @@
+{
+  "id": "case-841",
+  "title": "recommendation-service 灰度比例过大导致大面积故障",
+  "date": "2020-08-23",
+  "severity": "P2",
+  "affected_services": [
+    "recommendation-service",
+    "api-gateway"
+  ],
+  "symptoms": [
+    "50% 用户反馈异常",
+    "灰度组错误率 80% 对照组正常",
+    "新版本大量 500"
+  ],
+  "root_cause": "直接灰度 50%，未测试到的边界条件（优惠券+满减除零异常）影响一半用户",
+  "fix_steps": [
+    "灰度降到 0% 切回旧版",
+    "策略: 1%→5%→20%→50%→100% 每阶段 30min",
+    "灰度 vs 对照组错误率对比",
+    "补充组合场景集成测试"
+  ],
+  "tags": [
+    "灰度发布",
+    "部署",
+    "回滚",
+    "recommendation-service"
+  ],
+  "lessons_learned": "灰度必须从小比例逐步放量"
+}

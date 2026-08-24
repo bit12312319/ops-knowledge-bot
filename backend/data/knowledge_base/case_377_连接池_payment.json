@@ -1,0 +1,30 @@
+{
+  "id": "case-377",
+  "title": "payment-service 连接泄漏导致 mysql-inventory 连接池耗尽",
+  "date": "2021-06-22",
+  "severity": "P1",
+  "affected_services": [
+    "payment-service",
+    "mysql-inventory"
+  ],
+  "symptoms": [
+    "payment-service 日志: HikariPool - Connection not available, timed out",
+    "mysql-inventory SHOW PROCESSLIST 大量 Waiting 连接",
+    "payment-service 接口超时率 90%"
+  ],
+  "root_cause": "导出功能用原生 JDBC Connection，异常分支未关闭。每次泄漏 1 个，HikariCP max=50，50 次后耗尽",
+  "fix_steps": [
+    "try-with-resources 确保 Connection 关闭",
+    "HikariCP leakDetectionThreshold=10000",
+    "maximumPoolSize=50, minimumIdle=10, idleTimeout=300000",
+    "连接池活跃连接数监控"
+  ],
+  "tags": [
+    "连接池",
+    "连接泄漏",
+    "HikariCP",
+    "MySQL",
+    "payment-service"
+  ],
+  "lessons_learned": "数据库连接必须 try-with-resources，连接池开启泄漏检测"
+}

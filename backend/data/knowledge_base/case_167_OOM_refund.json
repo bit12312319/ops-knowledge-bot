@@ -1,0 +1,29 @@
+{
+  "id": "case-167",
+  "title": "refund-service 本地缓存无上限导致 OOM",
+  "date": "2019-11-05",
+  "severity": "P2",
+  "affected_services": [
+    "refund-service"
+  ],
+  "symptoms": [
+    "refund-service 堆内存持续增长",
+    "jmap -histo 显示 HashMap$Node 2000 万+",
+    "运行 4 小时后 OOM Kill"
+  ],
+  "root_cause": "ConcurrentHashMap 缓存 categoryId 由外部系统动态创建无上限，3 个月增长到 2000 万，每 entry ~200B，总计 4GB",
+  "fix_steps": [
+    "改用 Caffeine: maximumSize(10000).expireAfterWrite(1, HOURS)",
+    "大数量缓存改 Redis 集中缓存",
+    "添加缓存大小监控超阈值告警",
+    "JVM -Xmx4g 临时缓解"
+  ],
+  "tags": [
+    "OOM",
+    "本地缓存",
+    "ConcurrentHashMap",
+    "内存泄漏",
+    "refund-service"
+  ],
+  "lessons_learned": "本地缓存必须设容量上限和过期策略"
+}

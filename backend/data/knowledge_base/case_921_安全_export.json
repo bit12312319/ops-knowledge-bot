@@ -1,0 +1,29 @@
+{
+  "id": "case-1087",
+  "title": "export-service API Key 泄露到公开 GitHub",
+  "date": "2019-10-02",
+  "severity": "P2",
+  "affected_services": [
+    "export-service",
+    "auth-service"
+  ],
+  "symptoms": [
+    "安全告警: GitHub 发现有效 Access Key",
+    "云账单异常消费 $5000",
+    "异常 IP 调用管理接口"
+  ],
+  "root_cause": "开发将 AWS Key 硬编码在 application.yml 推到公开仓库，攻击者扫描到 Key 后开矿机",
+  "fix_steps": [
+    "立即轮换 Key 禁用旧 Key",
+    "代码移除硬编码改用 Vault",
+    "CI 添加 git-secrets 扫描",
+    "git filter-branch 清除历史密钥"
+  ],
+  "tags": [
+    "安全",
+    "密钥泄露",
+    "GitHub",
+    "export-service"
+  ],
+  "lessons_learned": "密钥不能出现在代码中"
+}

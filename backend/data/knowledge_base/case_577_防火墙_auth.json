@@ -1,0 +1,29 @@
+{
+  "id": "case-577",
+  "title": "防火墙规则误拦截 auth-service 到 product-service 内网调用",
+  "date": "2019-06-20",
+  "severity": "P2",
+  "affected_services": [
+    "auth-service",
+    "product-service"
+  ],
+  "symptoms": [
+    "auth-service 调用 product-service: Connection timed out",
+    "telnet 目标端口不通，localhost 正常",
+    "iptables 新增 DROP 规则匹配目标端口"
+  ],
+  "root_cause": "安全团队更新防火墙将 10.0.0.0/8 的 8080 加入黑名单，误配导致内网也被拦截",
+  "fix_steps": [
+    "iptables-restore < rules.v4.bak 回滚",
+    "区分源地址，内网白名单放行",
+    "变更灰度：先一台生效观察 10 分钟",
+    "网络连通性自动巡检脚本"
+  ],
+  "tags": [
+    "防火墙",
+    "iptables",
+    "网络",
+    "内网"
+  ],
+  "lessons_learned": "防火墙变更必须区分内外网并灰度验证"
+}

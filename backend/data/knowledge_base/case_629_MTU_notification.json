@@ -1,0 +1,29 @@
+{
+  "id": "case-629",
+  "title": "MTU 不匹配导致 notification-service 到 risk-service 大包丢失",
+  "date": "2025-12-02",
+  "severity": "P2",
+  "affected_services": [
+    "notification-service",
+    "risk-service"
+  ],
+  "symptoms": [
+    "小请求正常，大包超时",
+    "ping -s 1472 成功 ping -s 1500 失败",
+    "tcpdump 大包重传"
+  ],
+  "root_cause": "经 VPN 隧道封装增加 50 字节，1500+50 超物理 MTU 被丢弃，ICMP FragNeeded 被防火墙拦截",
+  "fix_steps": [
+    "ip link set eth0 mtu 1400",
+    "iptables TCPMSS --clamp-mss-to-pmtu",
+    "sysctl -w net.ipv4.ip_no_pmtu_disc=0",
+    "防火墙放行 ICMP Type 3 Code 4"
+  ],
+  "tags": [
+    "MTU",
+    "VPN",
+    "网络",
+    "大包丢失"
+  ],
+  "lessons_learned": "VPN 场景需考虑封装开销降低 MTU"
+}

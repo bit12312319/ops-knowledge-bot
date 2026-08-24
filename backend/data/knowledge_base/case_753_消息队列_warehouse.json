@@ -1,0 +1,30 @@
+{
+  "id": "case-753",
+  "title": "warehouse-service 消费者异常导致消息反复重试",
+  "date": "2022-05-04",
+  "severity": "P2",
+  "affected_services": [
+    "warehouse-service",
+    "rabbitmq"
+  ],
+  "symptoms": [
+    "某消息被重复消费 1000+ 次",
+    "warehouse-service 日志: 同一条 NullPointerException",
+    "死信队列持续增长"
+  ],
+  "root_cause": "消费者调下游返回 null 未做空判断，NPE。RabbitMQ nack+requeue=true 重新入队又失败，死循环",
+  "fix_steps": [
+    "修复代码：空值判断+异常捕获",
+    "重试最多 3 次，指数退避 1s/2s/4s",
+    "超限路由死信队列人工处理",
+    "消费者全局异常处理"
+  ],
+  "tags": [
+    "消息队列",
+    "重试",
+    "死信队列",
+    "NPE",
+    "warehouse-service"
+  ],
+  "lessons_learned": "消费者必须有全局异常捕获和合理重试策略"
+}

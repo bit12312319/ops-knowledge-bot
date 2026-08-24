@@ -1,0 +1,29 @@
+{
+  "id": "case-473",
+  "title": "redis-session BigKey 导致 Redis 单线程阻塞",
+  "date": "2024-01-21",
+  "severity": "P2",
+  "affected_services": [
+    "inventory-service",
+    "redis-session"
+  ],
+  "symptoms": [
+    "Redis 响应延迟 500ms+，正常 key 也被阻塞",
+    "redis-cli --bigkeys 发现 hash field 800 万",
+    "inventory-service 缓存读取全部超时"
+  ],
+  "root_cause": "所有用户会话存入单个 hash key，HGETALL 遍历 800 万 field 耗时 3 秒，Redis 单线程阻塞",
+  "fix_steps": [
+    "拆为 'session:{uid}' 独立 key，每个 < 10KB",
+    "禁止 HGETALL 大 hash，改用 HSCAN",
+    "定期 redis-cli --bigkeys 巡检",
+    "hmax-ziplist-entries 128"
+  ],
+  "tags": [
+    "Redis",
+    "BigKey",
+    "HGETALL",
+    "单线程阻塞"
+  ],
+  "lessons_learned": "Redis 禁止 BigKey，大 hash 必须拆分"
+}

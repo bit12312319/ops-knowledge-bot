@@ -1,0 +1,29 @@
+{
+  "id": "case-969",
+  "title": "api-gateway 限流规则误伤 billing-service 正常流量",
+  "date": "2023-05-13",
+  "severity": "P2",
+  "affected_services": [
+    "api-gateway",
+    "billing-service"
+  ],
+  "symptoms": [
+    "billing-service 正常请求返回 429",
+    "限流日志显示正常 IP 被拦截",
+    "用户投诉无法使用"
+  ],
+  "root_cause": "按 IP 限 100 QPS，企业用户 NAT 出口 IP 相同，多用户共享一 IP 被限",
+  "fix_steps": [
+    "限流维度改 用户ID+IP 组合",
+    "企业白名单单独阈值",
+    "限流变更灰度验证",
+    "误伤率 > 5% 告警"
+  ],
+  "tags": [
+    "网关",
+    "限流",
+    "429",
+    "NAT"
+  ],
+  "lessons_learned": "限流需考虑 NAT 场景"
+}

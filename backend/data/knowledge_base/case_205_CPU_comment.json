@@ -1,0 +1,29 @@
+{
+  "id": "case-205",
+  "title": "comment-service 正则表达式回溯导致 CPU 100%",
+  "date": "2024-01-26",
+  "severity": "P1",
+  "affected_services": [
+    "comment-service"
+  ],
+  "symptoms": [
+    "comment-service 单核 CPU 100%，jstack 显示线程卡在 Pattern.match",
+    "/api/comment/validate 接口响应 > 30s",
+    "其他接口正常，只有校验接口卡住"
+  ],
+  "root_cause": "输入校验正则 (a+)+b 存在 catastrophic backtracking，输入 'aaaa...c' 时匹配时间指数增长（2^n），单次超 30 秒",
+  "fix_steps": [
+    "替换正则避免嵌套量词，改用确定性自动机",
+    "使用 RE2/J 库替代 java.util.regex（保证线性时间）",
+    "添加输入长度限制: input.length() < 1000",
+    "添加正则匹配超时机制"
+  ],
+  "tags": [
+    "CPU",
+    "正则回溯",
+    "ReDoS",
+    "性能",
+    "comment-service"
+  ],
+  "lessons_learned": "用户输入相关正则必须避免嵌套量词，用 RE2 安全引擎"
+}

@@ -1,0 +1,28 @@
+{
+  "id": "case-446",
+  "title": "mysql-inventory DDL 变更锁表导致业务中断",
+  "date": "2025-04-06",
+  "severity": "P2",
+  "affected_services": [
+    "export-service",
+    "mysql-inventory"
+  ],
+  "symptoms": [
+    "orders 表读写全部阻塞",
+    "大量 Waiting for table metadata lock",
+    "业务不可用 15 分钟"
+  ],
+  "root_cause": "高峰期 ALTER TABLE ADD COLUMN，MySQL 5.6 Online DDL 需 metadata lock。长查询持读锁未释放，DDL 等待→后续查询全阻塞",
+  "fix_steps": [
+    "DDL 必须低峰期执行",
+    "用 pt-online-schema-change 或 gh-ost 无锁变更",
+    "DDL 前检查长事务: information_schema.innodb_trx TIME>60",
+    "数据库变更走审批+自动化工具"
+  ],
+  "tags": [
+    "DDL锁表",
+    "MySQL",
+    "metadata lock"
+  ],
+  "lessons_learned": "DDL 变更必须低峰执行，用无锁变更工具"
+}

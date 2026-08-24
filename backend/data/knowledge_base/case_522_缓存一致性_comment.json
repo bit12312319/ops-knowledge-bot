@@ -1,0 +1,30 @@
+{
+  "id": "case-522",
+  "title": "comment-service 缓存与数据库双写不一致",
+  "date": "2019-10-08",
+  "severity": "P1",
+  "affected_services": [
+    "comment-service",
+    "redis-rate-limit",
+    "mysql-users"
+  ],
+  "symptoms": [
+    "商品页价格与下单时不一致",
+    "修改信息后仍显示旧数据",
+    "不一致持续数小时"
+  ],
+  "root_cause": "先更新 DB 再删缓存，删缓存因网络超时失败。TTL 24 小时，读请求一直命中旧缓存",
+  "fix_steps": [
+    "延迟双删: 更新DB→删缓存→sleep 500ms→再删缓存",
+    "删缓存失败发 MQ 重试队列",
+    "重要数据 TTL 不超 30 分钟",
+    "定期脚本比对缓存与 DB"
+  ],
+  "tags": [
+    "缓存一致性",
+    "双写",
+    "Redis",
+    "延迟双删"
+  ],
+  "lessons_learned": "缓存删除失败必须有重试机制"
+}

@@ -1,0 +1,28 @@
+{
+  "id": "case-724",
+  "title": "warehouse-service PDB 配置过高导致节点无法维护",
+  "date": "2020-10-01",
+  "severity": "P2",
+  "affected_services": [
+    "warehouse-service"
+  ],
+  "symptoms": [
+    "kubectl drain 失败: violate PDB",
+    "节点维护被阻塞",
+    "Pod 集中在少数节点"
+  ],
+  "root_cause": "PDB minAvailable=10 但 Deployment 只有 10 副本，drain 任一个都违反约束",
+  "fix_steps": [
+    "改 maxUnavailable=1",
+    "增加副本到 15 留余量",
+    "维护前临时调低 PDB",
+    "PDB 合理性检查加入 CI"
+  ],
+  "tags": [
+    "Kubernetes",
+    "PDB",
+    "drain",
+    "维护"
+  ],
+  "lessons_learned": "PDB 必须留够余量"
+}

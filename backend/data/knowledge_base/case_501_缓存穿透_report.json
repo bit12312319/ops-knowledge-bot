@@ -1,0 +1,30 @@
+{
+  "id": "case-501",
+  "title": "redis-rate-limit 缓存穿透攻击导致 mysql-payments 被打垮",
+  "date": "2025-07-22",
+  "severity": "P2",
+  "affected_services": [
+    "report-service",
+    "redis-rate-limit",
+    "mysql-payments"
+  ],
+  "symptoms": [
+    "redis-rate-limit 命中率从 95% 降至 10%",
+    "mysql-payments CPU 飙升到 99%",
+    "大量查询不存在的 ID"
+  ],
+  "root_cause": "攻击者构造大量不存在的 ID 查询，缓存和 DB 都没有，每次穿透到 DB",
+  "fix_steps": [
+    "不存在数据缓存空值 TTL=60s",
+    "加布隆过滤器预判 key 是否存在",
+    "接入 WAF 限流",
+    "添加缓存命中率监控"
+  ],
+  "tags": [
+    "缓存穿透",
+    "Redis",
+    "布隆过滤器",
+    "攻击"
+  ],
+  "lessons_learned": "缓存穿透用空值缓存+布隆过滤器防御"
+}

@@ -1,0 +1,27 @@
+{
+  "id": "case-611",
+  "title": "网卡丢包导致 risk-service 间歇性超时",
+  "date": "2025-10-16",
+  "severity": "P3",
+  "affected_services": [
+    "risk-service"
+  ],
+  "symptoms": [
+    "接口间歇性超时",
+    "ifconfig eth0 RX dropped: 500000+",
+    "TCPBacklogDrop: 120000"
+  ],
+  "root_cause": "突发流量网卡 ring buffer 溢出，当前 256 最大 4096，默认太小",
+  "fix_steps": [
+    "ethtool -G eth0 rx 4096 tx 4096",
+    "sysctl -w net.core.rmem_max=16777216",
+    "sysctl -w net.ipv4.tcp_rmem='4096 87380 16777216'",
+    "rx_dropped 监控"
+  ],
+  "tags": [
+    "网卡丢包",
+    "ring buffer",
+    "网络"
+  ],
+  "lessons_learned": "高并发需调大网卡 ring buffer"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "case-256",
+  "title": "warehouse-service JSON 解析超大请求体 CPU 飙高",
+  "date": "2025-12-19",
+  "severity": "P0",
+  "affected_services": [
+    "warehouse-service",
+    "api-gateway"
+  ],
+  "symptoms": [
+    "warehouse-service /api/batch/import CPU 100%",
+    "处理耗时 > 60s 超时",
+    "jstack 在 jackson.databind 中"
+  ],
+  "root_cause": "批量导入接收 50 万条 JSON（800MB），Jackson 反序列化构建 50 万对象，CPU 和内存同时打满",
+  "fix_steps": [
+    "限制请求体: spring.codec.max-in-memory-size=10MB",
+    "改文件上传 + JsonParser 流式解析",
+    "分批处理每批 1000 条",
+    "网关 client_max_body_size 50m"
+  ],
+  "tags": [
+    "CPU",
+    "JSON",
+    "Jackson",
+    "大请求体",
+    "warehouse-service"
+  ],
+  "lessons_learned": "大请求体必须流式解析"
+}

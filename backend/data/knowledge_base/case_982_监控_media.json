@@ -1,0 +1,28 @@
+{
+  "id": "case-982",
+  "title": "media-service 监控盲区导致故障发现延迟 4 小时",
+  "date": "2021-09-12",
+  "severity": "P2",
+  "affected_services": [
+    "media-service"
+  ],
+  "symptoms": [
+    "media-service 错误率 50% 但无告警",
+    "4 小时后客服反馈才发现",
+    "Prometheus 系统指标正常但业务指标缺失"
+  ],
+  "root_cause": "监控只覆盖 CPU/内存/QPS 系统指标，未覆盖下单成功率/支付成功率等业务指标",
+  "fix_steps": [
+    "加业务指标埋点（成功数/失败数）",
+    "SLA: 成功率 < 99% 立即告警",
+    "Grafana 业务看板",
+    "每月故障演练验证告警通路"
+  ],
+  "tags": [
+    "监控",
+    "盲区",
+    "业务指标",
+    "media-service"
+  ],
+  "lessons_learned": "监控必须覆盖业务指标不能只看系统指标"
+}

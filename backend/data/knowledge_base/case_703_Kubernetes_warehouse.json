@@ -1,0 +1,28 @@
+{
+  "id": "case-703",
+  "title": "warehouse-service HPA 频繁扩缩容导致服务抖动",
+  "date": "2023-10-02",
+  "severity": "P2",
+  "affected_services": [
+    "warehouse-service"
+  ],
+  "symptoms": [
+    "Pod 数量 3-15 频繁波动",
+    "新 Pod 未 Ready 分配流量 503",
+    "缩容时请求被中断"
+  ],
+  "root_cause": "HPA cpu target 50%，CPU 在 48%-52% 波动，stabilization window 30s 太短频繁扩缩",
+  "fix_steps": [
+    "stabilizationWindowSeconds=300",
+    "targetCPUUtilizationPercentage=70",
+    "readinessGate 确保 Ready 才接流量",
+    "HPA 事件监控"
+  ],
+  "tags": [
+    "Kubernetes",
+    "HPA",
+    "扩缩容",
+    "抖动"
+  ],
+  "lessons_learned": "HPA 需合理 stabilization window"
+}

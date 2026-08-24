@@ -1,0 +1,28 @@
+{
+  "id": "case-941",
+  "title": "inventory-service SSL 证书过期导致 HTTPS 全部失败",
+  "date": "2019-02-21",
+  "severity": "P3",
+  "affected_services": [
+    "inventory-service"
+  ],
+  "symptoms": [
+    "HTTPS 请求被拒绝",
+    "NET::ERR_CERT_DATE_INVALID",
+    "Nginx SSL certificate failed"
+  ],
+  "root_cause": "SSL 证书过期，certbot cron 因服务器时区变更错过执行",
+  "fix_steps": [
+    "certbot renew && nginx -s reload",
+    "证书过期前 30/7/1 天分级告警",
+    "certbot 改 systemd timer",
+    "openssl s_client 监控证书到期"
+  ],
+  "tags": [
+    "SSL",
+    "证书",
+    "Nginx",
+    "inventory-service"
+  ],
+  "lessons_learned": "证书续期必须有监控不能只靠 cron"
+}

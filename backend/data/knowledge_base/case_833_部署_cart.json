@@ -1,0 +1,29 @@
+{
+  "id": "case-833",
+  "title": "cart-service 环境变量遗漏导致连接错误数据库",
+  "date": "2024-02-29",
+  "severity": "P0",
+  "affected_services": [
+    "cart-service",
+    "mysql-payments"
+  ],
+  "symptoms": [
+    "cart-service 数据写入测试环境",
+    "生产出现测试数据",
+    "DB_HOST 指向 test-mysql"
+  ],
+  "root_cause": "新环境 ConfigMap 未创建，环境变量为空，代码 fallback 到硬编码默认值（测试地址）",
+  "fix_steps": [
+    "kubectl rollout undo",
+    "移除默认值 fallback，缺失时启动失败",
+    "部署前检查所有必需环境变量",
+    "ConfigMap 校验工具验证完整性"
+  ],
+  "tags": [
+    "部署",
+    "环境变量",
+    "ConfigMap",
+    "cart-service"
+  ],
+  "lessons_learned": "配置缺失必须 fail-fast"
+}

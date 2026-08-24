@@ -1,0 +1,29 @@
+{
+  "id": "case-1051",
+  "title": "payment-service 滚动更新时旧 Pod 被提前终止",
+  "date": "2022-12-23",
+  "severity": "P3",
+  "affected_services": [
+    "payment-service",
+    "api-gateway"
+  ],
+  "symptoms": [
+    "部署期间 5% 请求 502",
+    "支付回调中途被中断",
+    "upstream prematurely closed connection"
+  ],
+  "root_cause": "旧 Pod SIGTERM 后立即退出，支付回调需 45s 处理，长请求被强制中断",
+  "fix_steps": [
+    "server.shutdown=graceful",
+    "terminationGracePeriodSeconds=120",
+    "preStop hook: sleep 10 等 Endpoint 摘除",
+    "关键操作幂等性"
+  ],
+  "tags": [
+    "滚动更新",
+    "优雅关闭",
+    "SIGTERM",
+    "请求丢失"
+  ],
+  "lessons_learned": "长连接必须配优雅关闭和足够等待时间"
+}

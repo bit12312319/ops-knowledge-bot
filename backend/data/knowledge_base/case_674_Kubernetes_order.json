@@ -1,0 +1,28 @@
+{
+  "id": "case-674",
+  "title": "order-service 资源 limit 过低导致 CPU throttle",
+  "date": "2019-06-20",
+  "severity": "P1",
+  "affected_services": [
+    "order-service"
+  ],
+  "symptoms": [
+    "order-service 接口慢但 CPU request 只有 50%",
+    "kubectl top 显示 CPU 达 limit 100%",
+    "dmesg: cgroup throttling CPU"
+  ],
+  "root_cause": "cpu limit=500m 实际需 1000m，CFS 500ms 周期只允许 500ms，超过即 throttle",
+  "fix_steps": [
+    "根据压测: cpu:1000m, memory:1Gi",
+    "requests=limit Guaranteed QoS",
+    "VPA 自动推荐资源",
+    "container_cpu_cfs_throttled_seconds_total 监控"
+  ],
+  "tags": [
+    "Kubernetes",
+    "资源限制",
+    "CPU throttle",
+    "order-service"
+  ],
+  "lessons_learned": "CPU limit 必须基于压测设定"
+}

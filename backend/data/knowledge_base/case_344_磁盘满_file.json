@@ -1,0 +1,28 @@
+{
+  "id": "case-344",
+  "title": "Docker 镜像数据占满 file-service 节点磁盘",
+  "date": "2021-08-24",
+  "severity": "P0",
+  "affected_services": [
+    "file-service"
+  ],
+  "symptoms": [
+    "节点磁盘 100%，新 Pod 无法拉取镜像",
+    "docker system df 可回收 150GB",
+    "kubelet: FailedCreatePodSandBox no space"
+  ],
+  "root_cause": "CI 每天构建 20+ 镜像版本未清理，悬空镜像 150GB + 停止容器可写层 30GB",
+  "fix_steps": [
+    "docker image prune -a --filter 'until=168h'",
+    "daemon.json: {\"storage-opt\": [\"size=10G\"]}",
+    "cron: docker system prune -af --volumes --filter 'until=72h'",
+    "节点磁盘 > 80% 告警"
+  ],
+  "tags": [
+    "磁盘满",
+    "Docker",
+    "镜像",
+    "Kubernetes"
+  ],
+  "lessons_learned": "Docker 需要定期清理悬空镜像和停止容器"
+}

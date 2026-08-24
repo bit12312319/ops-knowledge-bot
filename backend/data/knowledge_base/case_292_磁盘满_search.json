@@ -1,0 +1,29 @@
+{
+  "id": "case-292",
+  "title": "mysql-users binlog 未清理磁盘满",
+  "date": "2024-07-29",
+  "severity": "P2",
+  "affected_services": [
+    "search-service",
+    "mysql-users"
+  ],
+  "symptoms": [
+    "mysql-users INSERT/UPDATE 报错: No space left on device",
+    "df -h /data 使用率 100%",
+    "binlog 目录累计 450GB"
+  ],
+  "root_cause": "expire_logs_days 在 my.cnf 设置但被动态参数覆盖，SHOW VARIABLES 显示值为 0，30 天 binlog 占满磁盘",
+  "fix_steps": [
+    "PURGE BINARY LOGS BEFORE '2025-01-01 00:00:00'",
+    "SET GLOBAL expire_logs_days = 7",
+    "确认 my.cnf [mysqld] expire_logs_days=7 无覆盖",
+    "磁盘 > 85% 告警"
+  ],
+  "tags": [
+    "磁盘满",
+    "MySQL",
+    "binlog",
+    "mysql-users"
+  ],
+  "lessons_learned": "binlog 必须配自动清理并定期验证参数"
+}

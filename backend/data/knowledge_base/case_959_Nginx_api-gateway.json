@@ -1,0 +1,29 @@
+{
+  "id": "case-959",
+  "title": "api-gateway upstream config-service 502 Bad Gateway",
+  "date": "2019-10-20",
+  "severity": "P3",
+  "affected_services": [
+    "api-gateway",
+    "config-service"
+  ],
+  "symptoms": [
+    "大量 502 Bad Gateway",
+    "Nginx: upstream prematurely closed connection",
+    "config-service 健康检查超时"
+  ],
+  "root_cause": "config-service 因 OOM 频繁重启，Nginx upstream 重启期间无法连接，proxy_read_timeout 仅 5s",
+  "fix_steps": [
+    "proxy_next_upstream_tries=3",
+    "proxy_read_timeout=30s",
+    "修复后端 OOM",
+    "Nginx 502 告警"
+  ],
+  "tags": [
+    "Nginx",
+    "502",
+    "网关",
+    "upstream"
+  ],
+  "lessons_learned": "网关需合理超时和重试配置"
+}

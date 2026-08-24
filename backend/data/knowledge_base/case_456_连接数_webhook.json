@@ -1,0 +1,30 @@
+{
+  "id": "case-456",
+  "title": "mysql-inventory 连接数打满导致所有服务不可用",
+  "date": "2025-05-15",
+  "severity": "P3",
+  "affected_services": [
+    "webhook-service",
+    "warehouse-service",
+    "mysql-inventory"
+  ],
+  "symptoms": [
+    "mysql-inventory Too many connections (max=500)",
+    "所有依赖 MySQL 的服务同时超时",
+    "Threads_connected=503 > 500"
+  ],
+  "root_cause": "3 服务各 HikariCP max=200，总需求 600 超 max_connections=500",
+  "fix_steps": [
+    "SET GLOBAL max_connections=1000",
+    "各服务 maximumPoolSize=50 按需配置",
+    "引入 ProxySQL 统一管理连接复用",
+    "Threads_connected/max > 80% 告警"
+  ],
+  "tags": [
+    "连接数",
+    "MySQL",
+    "max_connections",
+    "连接池"
+  ],
+  "lessons_learned": "连接池大小按实际需求设，不能盲目配大"
+}

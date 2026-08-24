@@ -1,0 +1,28 @@
+{
+  "id": "case-908",
+  "title": "cache-service CI 构建缓存导致打包旧版本依赖",
+  "date": "2020-01-13",
+  "severity": "P1",
+  "affected_services": [
+    "cache-service"
+  ],
+  "symptoms": [
+    "新版本出现已修复的 bug",
+    "jar 中依赖版本与 pom.xml 不一致",
+    "本地构建正常 CI 有问题"
+  ],
+  "root_cause": "Maven 本地仓库缓存旧版本，版本范围 [1.2.0,2.0.0) 缓存中有 1.2.0 被优先选择",
+  "fix_steps": [
+    "mvn dependency:purge-local-repository",
+    "精确版本号而非范围",
+    "CI 添加 mvn dependency:tree 对比",
+    "容器化 CI 一次性构建环境"
+  ],
+  "tags": [
+    "CI/CD",
+    "Maven",
+    "缓存",
+    "依赖冲突"
+  ],
+  "lessons_learned": "CI 缓存需要定期清理或使用一次性环境"
+}

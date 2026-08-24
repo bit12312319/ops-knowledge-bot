@@ -1,0 +1,28 @@
+{
+  "id": "case-595",
+  "title": "TCP conntrack 表满导致 comment-service 丢包",
+  "date": "2022-12-02",
+  "severity": "P2",
+  "affected_services": [
+    "comment-service"
+  ],
+  "symptoms": [
+    "dmesg: nf_conntrack table full dropping packet",
+    "服务间间歇性超时",
+    "TIME_WAIT 连接 200 万+"
+  ],
+  "root_cause": "高并发短连接 TIME_WAIT 累积 200 万，nf_conntrack 表满后新连接被丢弃",
+  "fix_steps": [
+    "sysctl -w net.netfilter.nf_conntrack_max=1048576",
+    "sysctl -w net.ipv4.tcp_tw_reuse=1",
+    "服务间改 HTTP keep-alive 长连接",
+    "conntrack 使用率监控"
+  ],
+  "tags": [
+    "conntrack",
+    "TCP",
+    "TIME_WAIT",
+    "网络"
+  ],
+  "lessons_learned": "高并发需关注 conntrack 和 TIME_WAIT 复用"
+}

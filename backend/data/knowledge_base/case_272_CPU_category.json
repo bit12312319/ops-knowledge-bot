@@ -1,0 +1,29 @@
+{
+  "id": "case-272",
+  "title": "category-service 日志同步写磁盘导致 CPU iowait 飙高",
+  "date": "2023-08-18",
+  "severity": "P2",
+  "affected_services": [
+    "category-service"
+  ],
+  "symptoms": [
+    "category-service iowait 从 5% 升至 60%",
+    "接口响应从 80ms 升至 3s",
+    "线程 BLOCKED 在 FileOutputStream.write"
+  ],
+  "root_cause": "Logback 用 FileAppender 未设 immediateFlush=false，每次写日志同步 flush，HDD IOPS 150 被打满",
+  "fix_steps": [
+    "改用 AsyncAppender + RollingFileAppender",
+    "配置 <immediateFlush>false</immediateFlush>",
+    "日志磁盘换 SSD",
+    "添加 iowait 监控告警"
+  ],
+  "tags": [
+    "CPU",
+    "IO Wait",
+    "日志",
+    "Logback",
+    "category-service"
+  ],
+  "lessons_learned": "生产环境日志必须异步写入"
+}

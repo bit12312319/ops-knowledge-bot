@@ -1,0 +1,28 @@
+{
+  "id": "case-231",
+  "title": "inventory-service 线程数过多导致上下文切换占 CPU 40%",
+  "date": "2018-12-06",
+  "severity": "P2",
+  "affected_services": [
+    "inventory-service"
+  ],
+  "symptoms": [
+    "inventory-service CPU us 30% 但 wa+sy 占 40%",
+    "vmstat cs 每秒 50 万次",
+    "接口慢但单线程 CPU 不高"
+  ],
+  "root_cause": "每请求创建 2 线程（业务+RPC），高峰 5000+ 线程。调度开销占 CPU 40%",
+  "fix_steps": [
+    "Tomcat 线程池: server.tomcat.threads.max=200",
+    "RPC 改异步: CompletableFuture 或 WebClient",
+    "引入虚拟线程: spring.threads.virtual.enabled=true",
+    "线程数监控: pidstat -w -p <pid> 1"
+  ],
+  "tags": [
+    "CPU",
+    "上下文切换",
+    "线程数",
+    "inventory-service"
+  ],
+  "lessons_learned": "避免为每个请求创建新线程，用线程池和异步 IO"
+}

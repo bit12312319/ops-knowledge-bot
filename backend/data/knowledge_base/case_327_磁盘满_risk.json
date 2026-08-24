@@ -1,0 +1,29 @@
+{
+  "id": "case-327",
+  "title": "risk-service heap dump 文件频繁生成未清理",
+  "date": "2022-02-04",
+  "severity": "P3",
+  "affected_services": [
+    "risk-service"
+  ],
+  "symptoms": [
+    "df -h /data 100%",
+    "du -sh /tmp/*.hprof 累计 50GB",
+    "每次 OOM 生成 2GB hprof"
+  ],
+  "root_cause": "-XX:+HeapDumpOnOutOfMemoryError 未配 HeapDumpPath 和大小限制，一周 OOM 25 次累积 50GB",
+  "fix_steps": [
+    "find /tmp -name '*.hprof' -mtime +3 -delete",
+    "配置 -XX:HeapDumpPath=/data/dumps -XX:HeapDumpMaxFileSize=1g",
+    "cron 定期清理超 3 天 dump",
+    "修复 OOM 根因"
+  ],
+  "tags": [
+    "磁盘满",
+    "heap dump",
+    "OOM",
+    "hprof",
+    "risk-service"
+  ],
+  "lessons_learned": "heap dump 需限制大小和自动清理"
+}

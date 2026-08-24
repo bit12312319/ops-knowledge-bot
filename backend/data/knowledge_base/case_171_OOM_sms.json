@@ -1,0 +1,30 @@
+{
+  "id": "case-171",
+  "title": "sms-service MQ 消费者批量拉取未限流导致 OOM",
+  "date": "2019-04-30",
+  "severity": "P1",
+  "affected_services": [
+    "sms-service",
+    "rabbitmq"
+  ],
+  "symptoms": [
+    "sms-service 消费者内存持续增长至 OOM",
+    "Kafka lag 正常但处理延迟高",
+    "heap dump 显示 ArrayList 存储 200 万消息对象"
+  ],
+  "root_cause": "Kafka consumer max.poll.records=500000（误配应为 500），每次 poll 50 万条×1KB=500MB，4 线程总计 2GB",
+  "fix_steps": [
+    "修正: max.poll.records=500, fetch.max.bytes=52428800",
+    "逐条处理而非全部加载到 List",
+    "添加 consumer 内存和 poll 耗时监控",
+    "消费者 JVM 独立 -Xmx1g"
+  ],
+  "tags": [
+    "OOM",
+    "Kafka",
+    "消费者",
+    "max.poll.records",
+    "sms-service"
+  ],
+  "lessons_learned": "消息消费必须限制单次拉取量"
+}

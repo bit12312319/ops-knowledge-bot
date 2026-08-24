@@ -1,0 +1,28 @@
+{
+  "id": "case-349",
+  "title": "inode 耗尽导致 comment-service 无法创建文件",
+  "date": "2020-02-28",
+  "severity": "P2",
+  "affected_services": [
+    "comment-service"
+  ],
+  "symptoms": [
+    "df -h 60% 但 df -i 100%",
+    "创建文件: No space left on device",
+    "文件数 2000 万+"
+  ],
+  "root_cause": "会话缓存每会话一个文件，2000 万小文件耗尽 inode。ext4 inode 在 mkfs 时固定",
+  "fix_steps": [
+    "find /data/sessions -mtime +1 -delete",
+    "会话存储迁移到 Redis",
+    "新分区: mkfs.ext4 -i 16384",
+    "df -i > 80% 告警"
+  ],
+  "tags": [
+    "inode",
+    "磁盘",
+    "小文件",
+    "comment-service"
+  ],
+  "lessons_learned": "磁盘监控不能只看容量，inode 同样需要告警"
+}

@@ -1,0 +1,31 @@
+{
+  "id": "case-111",
+  "title": "comment-service 批量导出 Excel 导致 OOM",
+  "date": "2021-10-19",
+  "severity": "P0",
+  "affected_services": [
+    "comment-service",
+    "file-service"
+  ],
+  "symptoms": [
+    "comment-service 导出接口 /api/export 请求全部超时",
+    "JVM heap 使用率 98%，Full GC 每 10 秒一次",
+    "日志出现 java.lang.OutOfMemoryError: Java heap space",
+    "Pod 被 OOMKilled"
+  ],
+  "root_cause": "导出使用 Apache POI XSSF 将全部数据加载到 SXSSFWorkbook，单次导出 80 万行，每行约 2KB，总计 ~3GB 堆内存，JVM -Xmx 只设了 2GB",
+  "fix_steps": [
+    "改用 SXSSFWorkbook 流式写入: new SXSSFWorkbook(100) 只保留 100 行在内存",
+    "分批处理，每批 5000 行写入临时文件后合并",
+    "导出改异步任务 + 下载链接",
+    "添加 -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/dump"
+  ],
+  "tags": [
+    "OOM",
+    "Excel导出",
+    "POI",
+    "内存",
+    "comment-service"
+  ],
+  "lessons_learned": "大数据量导出必须流式处理，不能全量加载到内存"
+}

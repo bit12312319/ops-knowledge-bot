@@ -1,0 +1,30 @@
+{
+  "id": "case-765",
+  "title": "payment-service 消息积压恢复瞬时流量打垮 warehouse-service",
+  "date": "2024-01-12",
+  "severity": "P2",
+  "affected_services": [
+    "payment-service",
+    "warehouse-service",
+    "kafka-cluster"
+  ],
+  "symptoms": [
+    "消息积压 500 万条",
+    "消费者加速后 warehouse-service 被打垮 CPU 100%",
+    "warehouse-service 大量 503"
+  ],
+  "root_cause": "消费者暂停 2 小时积压 500 万，修复后全速消费，下游 QPS 从 500 暴增到 50000",
+  "fix_steps": [
+    "RateLimiter.acquire() 限 1000/s",
+    "渐进加速: 100→500→2000 QPS",
+    "下游 Sentinel 熔断 QPS 上限 5000",
+    "积压 > 100000 告警"
+  ],
+  "tags": [
+    "消息队列",
+    "积压",
+    "限流",
+    "瞬时流量"
+  ],
+  "lessons_learned": "积压恢复必须限流渐进"
+}

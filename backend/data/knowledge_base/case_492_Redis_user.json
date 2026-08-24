@@ -1,0 +1,29 @@
+{
+  "id": "case-492",
+  "title": "redis-cache 热 key 导致单分片 CPU 打满",
+  "date": "2024-07-11",
+  "severity": "P1",
+  "affected_services": [
+    "user-service",
+    "redis-cache"
+  ],
+  "symptoms": [
+    "集群某分片 CPU 100%，其他正常",
+    "该分片 ops/sec 达 10 万+",
+    "user-service 接口延迟飙升"
+  ],
+  "root_cause": "爆款商品 key 'stock:10001' 秒杀 QPS 8 万全落单分片达到瓶颈",
+  "fix_steps": [
+    "本地缓存: Caffeine 5 秒 TTL",
+    "DECR + Lua 原子操作",
+    "热 key 分片: 'stock:10001:{0-9}'",
+    "redis-cli --hotkeys 检测"
+  ],
+  "tags": [
+    "Redis",
+    "热key",
+    "单分片",
+    "秒杀"
+  ],
+  "lessons_learned": "热 key 需本地缓存+分片双重保护"
+}

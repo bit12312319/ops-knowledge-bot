@@ -1,0 +1,28 @@
+{
+  "id": "case-939",
+  "title": "webhook-service SQL 注入导致数据库被拖库",
+  "date": "2018-07-24",
+  "severity": "P0",
+  "affected_services": [
+    "webhook-service",
+    "mysql-users"
+  ],
+  "symptoms": [
+    "UNION SELECT 注入点",
+    "异常 SELECT 导出全表",
+    "用户数据疑似泄露"
+  ],
+  "root_cause": "搜索接口 LIKE '%{{user_input}}%' 未转义拼接，输入 \"' UNION SELECT * FROM users --\" 拖库",
+  "fix_steps": [
+    "改 PreparedStatement + ? 参数化查询",
+    "WAF 拦截 SQL 注入特征",
+    "数据库账号最小权限",
+    "CI 添加 OWASP ZAP 扫描"
+  ],
+  "tags": [
+    "安全",
+    "SQL注入",
+    "webhook-service"
+  ],
+  "lessons_learned": "所有 SQL 必须参数化查询"
+}

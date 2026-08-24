@@ -1,0 +1,30 @@
+{
+  "id": "case-719",
+  "title": "push-service ConfigMap 更新后 Pod 未感知新配置",
+  "date": "2019-02-07",
+  "severity": "P1",
+  "affected_services": [
+    "push-service",
+    "config-service"
+  ],
+  "symptoms": [
+    "配置改了但行为未变",
+    "/etc/config 文件仍是旧值",
+    "重启 Pod 才生效"
+  ],
+  "root_cause": "ConfigMap volume 挂载，kubelet 同步周期 60s。但应用启动时一次性读到内存，后续不再读文件",
+  "fix_steps": [
+    "Spring Cloud Config @RefreshScope",
+    "inotify 监听文件变更",
+    "变更后 kubectl rollout restart",
+    "配置变更通知+验证"
+  ],
+  "tags": [
+    "Kubernetes",
+    "ConfigMap",
+    "配置",
+    "热更新",
+    "push-service"
+  ],
+  "lessons_learned": "应用需实现配置 watch 机制"
+}

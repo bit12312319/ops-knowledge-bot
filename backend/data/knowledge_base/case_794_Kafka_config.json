@@ -1,0 +1,28 @@
+{
+  "id": "case-794",
+  "title": "rabbitmq Broker 磁盘满导致写入失败",
+  "date": "2022-03-03",
+  "severity": "P1",
+  "affected_services": [
+    "config-service",
+    "rabbitmq"
+  ],
+  "symptoms": [
+    "QuotaExceededException",
+    "Broker: Log directory /data/kafka is full",
+    "所有 MQ 业务暂停"
+  ],
+  "root_cause": "log.retention.hours=168 数据暴增 3 倍后 7 天日志占满 500GB，>90% 拒绝写入",
+  "fix_steps": [
+    "log.retention.hours=48",
+    "清理旧 segment",
+    "扩容至 1TB 或增加 Broker",
+    "磁盘 > 80% 告警"
+  ],
+  "tags": [
+    "Kafka",
+    "磁盘满",
+    "Broker"
+  ],
+  "lessons_learned": "MQ 磁盘需监控和合理保留策略"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "case-546",
+  "title": "redis-session 缓存雪崩导致 mysql-orders 被打垮",
+  "date": "2025-03-02",
+  "severity": "P3",
+  "affected_services": [
+    "promotion-service",
+    "redis-session",
+    "mysql-orders"
+  ],
+  "symptoms": [
+    "redis-session 命中率从 99% 降至 20%",
+    "mysql-orders QPS 暴增 10 倍",
+    "promotion-service 接口延迟飙升"
+  ],
+  "root_cause": "大批 key 同时过期（TTL 设相同值），请求全部穿透到 DB，瞬时 QPS 达 DB 上限 5 倍",
+  "fix_steps": [
+    "TTL 加随机值: TTL + random(0-600s)",
+    "热点数据本地缓存 Caffeine 二级缓存",
+    "接入 Sentinel 限流降级",
+    "缓存过期时间分散设置"
+  ],
+  "tags": [
+    "缓存雪崩",
+    "Redis",
+    "TTL",
+    "数据库"
+  ],
+  "lessons_learned": "缓存 TTL 必须加随机值避免同时过期"
+}

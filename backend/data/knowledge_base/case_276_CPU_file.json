@@ -1,0 +1,29 @@
+{
+  "id": "case-276",
+  "title": "file-service HashMap 并发 put 导致 CPU 死循环",
+  "date": "2022-07-26",
+  "severity": "P2",
+  "affected_services": [
+    "file-service"
+  ],
+  "symptoms": [
+    "file-service 某线程 CPU 100% 不释放",
+    "jstack 卡在 HashMap.get",
+    "重启恢复，运行一段时间复现"
+  ],
+  "root_cause": "JDK7 HashMap 多线程并发 put，扩容时 resize 形成环形链表，get 进入死循环",
+  "fix_steps": [
+    "替换为 ConcurrentHashMap",
+    "升级 JDK8+（尾插法不再成环但仍非线程安全）",
+    "单线程 CPU > 90% 持续 30s 告警",
+    "代码审查：共享 Map 必须线程安全"
+  ],
+  "tags": [
+    "CPU",
+    "HashMap",
+    "死循环",
+    "并发",
+    "file-service"
+  ],
+  "lessons_learned": "HashMap 非线程安全，并发场景用 ConcurrentHashMap"
+}

@@ -1,0 +1,29 @@
+{
+  "id": "case-991",
+  "title": "api-gateway 超时配置不当导致 file-service 请求中断",
+  "date": "2023-05-27",
+  "severity": "P1",
+  "affected_services": [
+    "api-gateway",
+    "file-service"
+  ],
+  "symptoms": [
+    "file-service 正常处理 3s 但网关 1s 超时",
+    "客户端收到 504 Gateway Timeout",
+    "file-service 日志显示请求实际处理成功但响应被丢弃"
+  ],
+  "root_cause": "gateway proxy_read_timeout=1s 但后端报表接口正常需 3s，网关提前断开连接，后端继续处理浪费资源",
+  "fix_steps": [
+    "proxy_read_timeout=30s 匹配后端最慢接口",
+    "不同路由配不同超时: location /api/report timeout=60s",
+    "后端添加请求取消检测: context.isCancelled()",
+    "添加网关超时分布监控"
+  ],
+  "tags": [
+    "网关",
+    "超时",
+    "504",
+    "配置"
+  ],
+  "lessons_learned": "网关超时需与后端实际处理时间匹配"
+}

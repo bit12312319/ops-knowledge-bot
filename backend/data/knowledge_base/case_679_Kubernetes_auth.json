@@ -1,0 +1,28 @@
+{
+  "id": "case-679",
+  "title": "auth-service 镜像拉取失败导致部署卡住",
+  "date": "2020-03-15",
+  "severity": "P0",
+  "affected_services": [
+    "auth-service"
+  ],
+  "symptoms": [
+    "ImagePullBackOff",
+    "Events: unauthorized authentication required",
+    "滚动更新卡住"
+  ],
+  "root_cause": "Harbor robot account token 过期（30 天），imagePullSecret 中 token 失效",
+  "fix_steps": [
+    "更新 token 重建 imagePullSecret",
+    "kubectl create secret docker-registry ...",
+    "CI/CD token 自动续期",
+    "token 过期前 7 天告警"
+  ],
+  "tags": [
+    "Kubernetes",
+    "ImagePullBackOff",
+    "Harbor",
+    "认证"
+  ],
+  "lessons_learned": "镜像仓库 token 需自动续期"
+}

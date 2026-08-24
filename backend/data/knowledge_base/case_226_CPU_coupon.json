@@ -1,0 +1,29 @@
+{
+  "id": "case-226",
+  "title": "coupon-service GC 线程抢占 CPU 导致业务线程饥饿",
+  "date": "2020-07-30",
+  "severity": "P3",
+  "affected_services": [
+    "coupon-service"
+  ],
+  "symptoms": [
+    "coupon-service 业务接口周期性卡顿，每 2 分钟一次",
+    "GC 日志 Full GC 耗时 15s，每小时 1 次",
+    "GC 线程占 80% CPU"
+  ],
+  "root_cause": "JVM -Xmx8g 但存活对象仅 500MB，-Xmn256m 新生代太小导致频繁晋升老年代，老年代满触发 Full GC，STW 过长",
+  "fix_steps": [
+    "调整 -Xmn2g（占堆 1/3）",
+    "切换 G1: -XX:+UseG1GC -XX:MaxGCPauseMillis=200",
+    "添加 GC 日志: -Xlog:gc*:file=gc.log:time",
+    "GC 暂停 > 1s 告警"
+  ],
+  "tags": [
+    "CPU",
+    "GC",
+    "JVM",
+    "Full GC",
+    "coupon-service"
+  ],
+  "lessons_learned": "JVM 调优必须基于 GC 日志，新生代大小直接影响 GC 频率"
+}

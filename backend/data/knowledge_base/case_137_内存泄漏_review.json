@@ -1,0 +1,30 @@
+{
+  "id": "case-137",
+  "title": "review-service ThreadLocal 泄漏导致内存持续增长",
+  "date": "2021-04-10",
+  "severity": "P3",
+  "affected_services": [
+    "review-service",
+    "api-gateway"
+  ],
+  "symptoms": [
+    "review-service 内存 6 小时内从 45% 线性增长到 97%",
+    "Full GC 后老年代占用不下降",
+    "服务运行 2 天后 OOM，需定时重启"
+  ],
+  "root_cause": "Filter 中 ThreadLocal 存储 UserInfo，finally 未 remove()。Tomcat 线程复用，每次泄漏 ~500KB，500 QPS 下 6 小时泄漏 ~5GB",
+  "fix_steps": [
+    "Filter.doFilter finally 中添加 UserContext.clear()",
+    "封装 ThreadLocal 工具类提供 try-finally 自动清理",
+    "VisualVM 分析 heap dump 确认 ThreadLocal$ThreadLocalMap 大对象",
+    "添加 JVM 内存 > 80% Prometheus 告警"
+  ],
+  "tags": [
+    "内存泄漏",
+    "ThreadLocal",
+    "OOM",
+    "Java",
+    "review-service"
+  ],
+  "lessons_learned": "ThreadLocal 必须在 finally 中清理，线程池场景尤其重要"
+}

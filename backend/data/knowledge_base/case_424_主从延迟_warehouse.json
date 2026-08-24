@@ -1,0 +1,29 @@
+{
+  "id": "case-424",
+  "title": "mysql-payments 主从延迟导致读到旧数据",
+  "date": "2025-01-11",
+  "severity": "P2",
+  "affected_services": [
+    "warehouse-service",
+    "mysql-payments"
+  ],
+  "symptoms": [
+    "用户刚下单但列表看不到",
+    "Seconds_Behind_Master = 180",
+    "从库 Relay_Log_Space 持续增长"
+  ],
+  "root_cause": "从库报表查询占 IO，relay log 应用跟不上。延迟 3 分钟读不到新订单",
+  "fix_steps": [
+    "报表迁移专用分析库",
+    "关键读请求强制走主库",
+    "slave_parallel_workers=4 并行复制",
+    "Seconds_Behind_Master > 30s 告警"
+  ],
+  "tags": [
+    "主从延迟",
+    "MySQL",
+    "复制",
+    "读写分离"
+  ],
+  "lessons_learned": "读写分离需监控主从延迟，关键业务强制读主"
+}

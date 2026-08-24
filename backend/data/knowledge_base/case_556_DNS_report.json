@@ -1,0 +1,29 @@
+{
+  "id": "case-556",
+  "title": "DNS 解析异常导致 report-service 全部超时",
+  "date": "2024-05-14",
+  "severity": "P3",
+  "affected_services": [
+    "report-service",
+    "billing-service"
+  ],
+  "symptoms": [
+    "report-service 调用下游全部超时",
+    "ping 域名不通但 ping IP 正常",
+    "nslookup 返回 SERVFAIL"
+  ],
+  "root_cause": "CoreDNS Pod 内存 limit 128Mi 被 OOMKill，新 Pod 启动期间 DNS 全部失败",
+  "fix_steps": [
+    "CoreDNS 内存 limit 提升到 512Mi",
+    "CoreDNS anti-affinity 多副本不同节点",
+    "服务间添加 IP 直连 fallback",
+    "DNS 解析成功率监控"
+  ],
+  "tags": [
+    "DNS",
+    "CoreDNS",
+    "网络",
+    "Kubernetes"
+  ],
+  "lessons_learned": "DNS 是基础设施核心，CoreDNS 需足够资源和冗余"
+}

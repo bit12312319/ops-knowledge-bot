@@ -1,0 +1,29 @@
+{
+  "id": "case-414",
+  "title": "mysql-users 缺少索引导致全表扫描拖垮数据库",
+  "date": "2021-08-25",
+  "severity": "P2",
+  "affected_services": [
+    "comment-service",
+    "mysql-users"
+  ],
+  "symptoms": [
+    "mysql-users CPU 100%，大量 Using filesort",
+    "慢查询: 扫描 3000 万行，耗时 45 秒",
+    "comment-service 接口从 50ms 升至 10s"
+  ],
+  "root_cause": "新查询 WHERE user_id=? AND status=? AND created_at BETWEEN ? AND ? ORDER BY amount DESC 缺复合索引，全表扫描+filesort",
+  "fix_steps": [
+    "ALTER TABLE orders ADD INDEX idx_uid_status_time(user_id,status,created_at,amount)",
+    "避免 SELECT * 只查需要字段",
+    "查询限时间范围 + LIMIT",
+    "long_query_time=1 慢 SQL 监控"
+  ],
+  "tags": [
+    "慢SQL",
+    "索引",
+    "全表扫描",
+    "MySQL"
+  ],
+  "lessons_learned": "新 SQL 必须经索引审查"
+}

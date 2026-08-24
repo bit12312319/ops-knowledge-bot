@@ -1,0 +1,29 @@
+{
+  "id": "case-807",
+  "title": "config-service 消息体过大导致传输超时",
+  "date": "2018-05-25",
+  "severity": "P2",
+  "affected_services": [
+    "config-service",
+    "rabbitmq"
+  ],
+  "symptoms": [
+    "生产者 TimeoutException after 30000ms",
+    "消费者 fetch 超时",
+    "Message size 8MB exceeds max.message.bytes"
+  ],
+  "root_cause": "订单导出将完整数据序列化为单条消息 8MB，超 Kafka 默认 1MB 限制",
+  "fix_steps": [
+    "消息只传 ID+变更类型，消费者按需拉取",
+    "启用压缩: compression.type=lz4",
+    "调大 max.message.bytes=10MB（不推荐）",
+    "大数据改文件传输+消息通知"
+  ],
+  "tags": [
+    "消息队列",
+    "大消息",
+    "Kafka",
+    "超时"
+  ],
+  "lessons_learned": "消息体应轻量，大数据用文件+通知模式"
+}
