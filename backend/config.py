@@ -50,6 +50,11 @@ class Settings:
     MEMORY_RECALL_TOP_K: int = int(os.getenv("MEMORY_RECALL_TOP_K", "3"))
     MEMORY_RECALL_MIN_SIM: float = float(os.getenv("MEMORY_RECALL_MIN_SIM", "0.5"))
     CONTEXT_RAW_TURNS: int = int(os.getenv("CONTEXT_RAW_TURNS", "6"))
+    # 动态压缩触发阈值（token 估算 ≈ 字符数/2）：对话超出则把全量历史压缩进摘要，
+    # 未超出则保留原文不压缩（省 LLM 开销、零信息损失）
+    CONTEXT_TOKEN_THRESHOLD: int = int(os.getenv("CONTEXT_TOKEN_THRESHOLD", "6000"))
+    # LLM 调用兜底防线：组装后的 prompt token 超限则截断最早内容（保守值，远小于模型真实窗口）
+    MAX_CONTEXT_TOKENS: int = int(os.getenv("MAX_CONTEXT_TOKENS", "32768"))
 
     # 模拟模式：GitHub 变更查询是否直接用 Mock 数据（跳过真实 API 调用，离线可用）
     GITHUB_MOCK_MODE: bool = os.getenv("GITHUB_MOCK_MODE", "true").lower() in ("1", "true", "yes")
@@ -58,7 +63,9 @@ class Settings:
     # 防 Agent 重试 + 前端刷新 + 多轮重复查询叠加成查询风暴打爆下游
     TOOL_CACHE_TTL: float = float(os.getenv("TOOL_CACHE_TTL", "2.0"))
 
-    # RAG retrieval mode: "vector" | "hybrid" | "hybrid_rerank"
+    # RAG retrieval mode: "hybrid"（主路径，实测 200 条 Recall@10 88% / 188ms）
+    #   | "hybrid_rerank"（混合 + 精排，可切换，案例量增或换 GPU 时考虑）
+    #   | "vector"（仅向量，精排不可用时的兜底）
     RETRIEVAL_MODE: str = os.getenv("RETRIEVAL_MODE", "hybrid")
     # 检索置信度闸门：最高分低于阈值 → 判定无高置信匹配，不把低分文档喂给 Agent。
     # 稠密分数(1-dist)与精排分数是两个分布，不能用一个阈值通吃，分开标定。

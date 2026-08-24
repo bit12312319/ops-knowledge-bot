@@ -4,6 +4,7 @@ langgraph==0.3.14
 langgraph-checkpoint-sqlite==2.0.1  # AsyncSqliteSaver?? aiosqlite 0.20.0??????
 langchain==0.3.13
 langchain-openai==0.3.2
+tiktoken  # 组装后精确 token 计数（触发压缩阈值 + LLM 调用兜底防线）
 langchain-community==0.3.13
 pydantic==2.10.4
 pydantic-settings==2.7.1

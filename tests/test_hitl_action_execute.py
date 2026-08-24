@@ -75,7 +75,7 @@ def test_memory_extract_appends_action_result(monkeypatch, temp_data_dirs):
 
     captured = {}
 
-    async def spy_extract(query, answer, old_summary):
+    async def spy_extract(query, answer, old_summary, need_summary=False, history_text=""):
         captured["answer"] = answer
         return {"key_facts": ["fact1"], "updated_summary": "摘要"}
 
@@ -92,4 +92,5 @@ def test_memory_extract_appends_action_result(monkeypatch, temp_data_dirs):
     out = asyncio.run(n.memory_extract_node(state))
     assert "诊断报告" in captured["answer"]
     assert "已回滚" in captured["answer"]
-    assert out["conversation_summary"] == "摘要"
+    # 该 state 无 messages → 短对话不触发压缩 → 不返回 conversation_summary（新动态压缩设计）
+    assert out == {}, "短对话不触发压缩，不应返回 conversation_summary"

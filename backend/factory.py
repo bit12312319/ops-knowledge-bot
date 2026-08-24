@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import logging
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import ToolMessage
 from backend.config import settings
+from backend.llm_guard import truncate_messages
+
+logger = logging.getLogger(__name__)
 
 _llm_semaphore = asyncio.Semaphore(3)
 
@@ -46,7 +50,16 @@ async def execute_tool_calls(llm, tools: list, messages: list) -> str:
         tool_map = {t.name: t for t in tools}
 
         for _round in range(3):
-            response = await llm_with_tools.ainvoke(messages)
+            # LLM 调用兜底防线：组装后精确计数，超限截断最早消息；LLM 异常降级不炸链路
+            messages = truncate_messages(messages, settings.MAX_CONTEXT_TOKENS)
+            try:
+                response = await llm_with_tools.ainvoke(messages)
+            except Exception as e:
+                logger.warning("[execute_tool_calls] LLM 调用失败（降级）: %s", e)
+                return json.dumps(
+                    {"error": f"LLM 调用失败: {e}", "tool": "llm", "degraded": True},
+                    ensure_ascii=False,
+                )
             messages = messages + [response]
 
             if not response.tool_calls:

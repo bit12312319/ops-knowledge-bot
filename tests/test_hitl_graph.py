@@ -70,7 +70,7 @@ def _patch_all_llms(monkeypatch, proposal_factory):
     def noop(*a, **k):
         return None
     # extract_memory 生产代码是 async，节点直接 await，测试用 async stub。
-    async def fake_extract(q, a, s):
+    async def fake_extract(q, a, s, need_summary=False, history_text=""):
         return {"key_facts": [], "updated_summary": "摘要"}
     monkeypatch.setattr("backend.memory.recall.search_memories", no_memories)
     monkeypatch.setattr("backend.memory.recall.add_memory", noop)

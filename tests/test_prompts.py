@@ -34,9 +34,10 @@ def test_extract_prompt_placeholders_format_ok():
 
 def test_extract_memory_uses_central_prompt():
     """extract.py 必须引用 prompts.py 的同一份常量，不允许再有一份内嵌副本。"""
-    from backend.memory.extract import EXTRACT_PROMPT as extract_copy
+    from backend.memory import extract as extract_mod
 
-    assert extract_copy is prompts.EXTRACT_PROMPT
+    assert extract_mod.EXTRACT_FACTS_PROMPT is prompts.EXTRACT_FACTS_PROMPT
+    assert extract_mod.EXTRACT_SUMMARY_PROMPT is prompts.EXTRACT_SUMMARY_PROMPT
 
 
 def test_action_propose_prompt_format_ok():
