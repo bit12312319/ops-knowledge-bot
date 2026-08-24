@@ -255,7 +255,7 @@ sequenceDiagram
 | **MTTD 压缩** | 从 30min（人工排查）→ ~45s（自动诊断） | 基于 Demo 场景"支付系统延迟飙升" |
 | **并行 Worker 耗时** | Metrics + Trace 并行执行，总耗时 = max(单 Worker)，而非 sum | 2 个并行 Worker 约 5-8s vs 串行 10-15s |
 | **RAG 检索延迟** | BM25: <50ms · BGE-M3: ~200ms · Reranker: ~100ms | 1073 条案例库，CPU 模式 |
-| **知识库准确率** | 10 条人工标注测试集实测：MRR 0.753 · NDCG@10 0.603 · Recall@5 80% · Recall@10 100% | `debug/eval_rag.py` hybrid 模式 |
+| **知识库准确率** | 200 条人工标注测试集实测：Recall@10 92% · Recall@5 85% · MRR 0.687 · NDCG@10 0.648 | `debug/eval_rag.py` hybrid 模式 |
 
 ---
 
