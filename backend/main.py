@@ -242,6 +242,18 @@ async def chat_stream(payload: dict = Body(...)):
                                     }, ensure_ascii=False),
                                 }
 
+                        elif name == "signal_extract" and output:
+                            # AMP 消息链：signal_extract 产出 protocol_messages → 推给前端渲染
+                            msgs = output.get("protocol_messages") or []
+                            if msgs:
+                                yield {
+                                    "event": "amp_message",
+                                    "data": json.dumps({
+                                        "type": "amp_message",
+                                        "messages": msgs,
+                                    }, ensure_ascii=False),
+                                }
+
                         elif name == "memory_extract" and output:
                             summary = output.get("conversation_summary", "")
                             yield {
@@ -301,6 +313,12 @@ async def chat_stream(payload: dict = Body(...)):
 
 def _build_initial_state(query: str, conversation_id: str = "") -> SupervisorState:
     """构建初始 State（SSE 和非流式共用）"""
+    # 新查询开始：重置会话级 call_id 日志 + AMP msg 注册表（防跨查询残留污染证据链）
+    from backend.amp.call_log import call_log
+    from backend.supervisor.service_registry import clear_msg_registry
+    call_log.clear()
+    clear_msg_registry()
+
     return {
         "messages": [HumanMessage(content=query)],
         "user_query": query,
@@ -331,6 +349,7 @@ def _build_initial_state(query: str, conversation_id: str = "") -> SupervisorSta
         "change_time_window": None,
         "round": -1,                   # _max_round: -1 → 0
         "round_results": None,         # _add_round_results: None → []
+        "protocol_messages": None,     # _add_round_results: None → []（AMP 消息链重置）
         "supervisor_decision": None,
         "instruction": None,
     }

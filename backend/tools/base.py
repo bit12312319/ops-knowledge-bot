@@ -4,6 +4,8 @@ import asyncio
 import inspect
 import json
 import logging
+import time
+import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, Type
@@ -102,13 +104,23 @@ class BaseTool(ABC):
     # ------------------------------------------------------------------
 
     async def _run(self, **kwargs: Any) -> str:
-        """供 LangChain / MCP 调用的统一入口（短缓存去重 + 超时/重试/截断）"""
-        # 请求哈希短缓存：工具名 + 参数JSON(排序) 做 key，窗口内相同查询直接回缓存
+        """供 LangChain / MCP 调用的统一入口（短缓存去重 + 超时/重试/截断 + call_id 追踪）"""
+        # 请求哈希短缓存：工具名 + 参数JSON(排序) 做 key，窗口内相同查询直接回缓存。
+        # 缓存命中不算新调用（重复查询），不生成 call_id、不记 call_log。
         cache_key = f"{self.name}:{json.dumps(kwargs, sort_keys=True, default=str)}"
         cached = _tool_cache.get(cache_key)
         if cached is not None:
             logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
             return cached
+
+        # call_id 全链路：每次真实工具调用分配唯一 ID，记录到会话级 call_log，
+        # signal_extract 生成 AMP 消息时写入 references，实现工具层 → 证据层可追溯。
+        from backend.amp.call_log import call_log, get_context
+
+        call_id = uuid.uuid4().hex[:12]
+        worker, round_no = get_context()
+        args_preview = json.dumps(kwargs, ensure_ascii=False, default=str)[:200]
+        t_start = time.monotonic()
 
         error_code = ToolErrorCode.UNKNOWN
         last_error: Optional[Exception] = None
@@ -121,6 +133,10 @@ class BaseTool(ABC):
                 )
                 result_str = self._serialize_result(result)
                 _tool_cache.set(cache_key, result_str)  # 只缓存成功结果
+                call_log.record(
+                    call_id, self.name, args_preview, result_str,
+                    time.monotonic() - t_start, "success", worker, round_no,
+                )
                 return result_str
             except asyncio.TimeoutError:
                 logger.warning(
@@ -141,10 +157,15 @@ class BaseTool(ABC):
                 await asyncio.sleep(self.config.retry_delay)
 
         logger.error("[%s] 全部 %d 次尝试失败", self.name, self.config.max_retries + 1)
-        return json.dumps(
+        error_json = json.dumps(
             {"error": str(last_error), "tool": self.name, "error_type": error_code},
             ensure_ascii=False,
         )
+        call_log.record(
+            call_id, self.name, args_preview, error_json,
+            time.monotonic() - t_start, "error", worker, round_no,
+        )
+        return error_json
 
     # ------------------------------------------------------------------
     # LangChain 导出
@@ -165,12 +186,14 @@ class BaseTool(ABC):
             args_schema=self._build_args_schema(),
         )
 
-    def _build_args_schema(self):
-        """从 execute 方法签名构建 Pydantic args_schema。"""
-        from pydantic import create_model
+    def _infer_execute_params(self) -> list[tuple[str, type, object]]:
+        """统一遍历 execute 方法签名 → [(参数名, 注解类型, 默认值)]。
 
+        default 为 inspect.Parameter.empty 表示必填；否则为可选参数的真实默认值。
+        LangChain / MCP 双导出共用同一份参数推断，避免逻辑重复（单一事实来源）。
+        """
         sig = inspect.signature(type(self).execute)
-        fields = {}
+        params = []
         for param_name, param in sig.parameters.items():
             if param_name == "self":
                 continue
@@ -179,10 +202,19 @@ class BaseTool(ABC):
                 if param.annotation is not inspect.Parameter.empty
                 else str
             )
-            if param.default is inspect.Parameter.empty:
+            params.append((param_name, annotation, param.default))
+        return params
+
+    def _build_args_schema(self):
+        """从 execute 方法签名构建 Pydantic args_schema。"""
+        from pydantic import create_model
+
+        fields = {}
+        for param_name, annotation, default in self._infer_execute_params():
+            if default is inspect.Parameter.empty:
                 fields[param_name] = (annotation, ...)  # 必填
             else:
-                fields[param_name] = (annotation, param.default)
+                fields[param_name] = (annotation, default)
         return create_model(f"{self.name}_args", **fields)
 
     # ------------------------------------------------------------------
@@ -199,21 +231,15 @@ class BaseTool(ABC):
 
     def _build_input_schema(self) -> dict:
         """从 execute 方法签名推断 MCP inputSchema (JSON Schema)"""
-        sig = inspect.signature(type(self).execute)
         properties: dict[str, dict] = {}
         required: list[str] = []
 
         _type_map = {str: "string", int: "integer", float: "number", bool: "boolean"}
 
-        for param_name, param in sig.parameters.items():
-            if param_name == "self":
-                continue
-            annotation = param.annotation
-            json_type = "string"
-            if annotation is not inspect.Parameter.empty:
-                json_type = _type_map.get(annotation, "string")
+        for param_name, annotation, default in self._infer_execute_params():
+            json_type = _type_map.get(annotation, "string")
             properties[param_name] = {"type": json_type}
-            if param.default is inspect.Parameter.empty:
+            if default is inspect.Parameter.empty:
                 required.append(param_name)
 
         return {

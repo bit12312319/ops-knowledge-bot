@@ -32,9 +32,10 @@ class SupervisorDecision(BaseModel):
 
 
 class SignalExtraction(BaseModel):
-    """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号。
+    """信号提取节点的结构化输出 —— 从 Worker 结果摘要中抽取跨 Agent 信号 + AMP 消息。
 
-    对应 State 中三个信号字段：fault_service / anomaly_time_range / change_time_window。
+    对应 State 中三个信号字段：fault_service / anomaly_time_range / change_time_window；
+    ask / propose 对应 AMP 的 ASK / PROPOSE 消息（signal_extract 一次 LLM 调用顺带产出）。
     """
     fault_service: OptPydantic[str] = Field(
         default=None,
@@ -47,6 +48,14 @@ class SignalExtraction(BaseModel):
     change_time_window: OptPydantic[str] = Field(
         default=None,
         description="变更时间窗口。无明确范围则留空。",
+    )
+    ask: OptPydantic[str] = Field(
+        default=None,
+        description="AMP ASK 消息：Worker 拿不定主意的问题（请求裁决）。无则留空。",
+    )
+    propose: OptPydantic[str] = Field(
+        default=None,
+        description="AMP PROPOSE 消息：Worker 提出的下一步建议。无则留空。",
     )
 
 
@@ -116,6 +125,7 @@ class SupervisorState(TypedDict):
     change_time_window: Optional[str] #代码变更时间窗口 那段时间有人改过代码吗
     round: Annotated[int, _max_round]                   # 当前轮次；max reducer 防并行写冲突，-1 哨兵重置
     round_results: Annotated[list, _add_round_results]  # 累积结果摘要（None 哨兵重置）
+    protocol_messages: Annotated[list, _add_round_results]  # AMP 消息链（REPORT/ASK/PROPOSE，None 哨兵重置）
     supervisor_decision: Optional[dict]
     instruction: Optional[str]
     proposed_action: Optional[dict]  # 待审批的动作（action_propose 输出；None 表示无动作）

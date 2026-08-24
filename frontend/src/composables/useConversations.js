@@ -21,6 +21,7 @@ export function useConversations() {
       byId.set(id, {
         messages: [],
         workers: [],
+        protocolMessages: [],
         finalAnswer: '',
         degradedWorkers: [],
         isRunning: false,

@@ -16,6 +16,16 @@ import backend.factory
 from backend.supervisor import SignalExtraction, signal_extract_node
 
 
+@pytest.fixture(autouse=True)
+def _clean_amp_state():
+    """每个测试后清空 call_log 与 msg 注册表，防 AMP 状态串扰。"""
+    yield
+    from backend.amp.call_log import call_log
+    from backend.supervisor.service_registry import clear_msg_registry
+    call_log.clear()
+    clear_msg_registry()
+
+
 # ---------------------------------------------------------------------------
 # 工具：fake 决策 LLM
 # ---------------------------------------------------------------------------
@@ -180,7 +190,7 @@ def test_extracts_change_time_window(monkeypatch):
 
 
 def test_llm_failure_degrades_gracefully(monkeypatch):
-    """LLM 失败 → 静默降级返回空 dict，不影响链路。"""
+    """LLM 失败 → 信号不提取，但 REPORT 消息仍确定性生成（不依赖 LLM），链路不炸。"""
     def extractor(text):
         raise RuntimeError("llm down")
 
@@ -191,11 +201,17 @@ def test_llm_failure_degrades_gracefully(monkeypatch):
         "anomaly_time_range": None,
         "change_time_window": None,
     }
-    assert _run(state) == {}
+    update = _run(state)
+    # 信号字段为空（LLM 失败），但 REPORT 消息已生成
+    assert "fault_service" not in update
+    msgs = update.get("protocol_messages") or []
+    assert len(msgs) == 1
+    assert msgs[0]["type"] == "REPORT"
+    assert msgs[0]["source"] == "metrics"
 
 
 def test_skips_when_all_signals_filled(monkeypatch):
-    """信号全填满 → 不调 LLM，直接返回空。"""
+    """信号全填满 → 不调 LLM（省调用），但 REPORT 消息仍生成。"""
     called = {"n": 0}
 
     def extractor(text):
@@ -209,8 +225,13 @@ def test_skips_when_all_signals_filled(monkeypatch):
         "anomaly_time_range": "b",
         "change_time_window": "c",
     }
-    assert _run(state) == {}
+    update = _run(state)
     assert called["n"] == 0, "信号全满不应调用 LLM"
+    # 信号字段已满不覆盖，但 REPORT 消息仍写回（协议消息每轮都要生成）
+    assert "fault_service" not in update
+    msgs = update.get("protocol_messages") or []
+    assert len(msgs) == 1
+    assert msgs[0]["source"] == "logs"
 
 
 def test_empty_round_results_returns_empty():
@@ -245,7 +266,10 @@ def test_hallucinated_service_name_degrades(monkeypatch):
     }
     update = _run(state)
     assert "fault_service" not in update, "幻觉服务名不应写回 State"
-    assert update == {}, "该场景不应写入任何信号"
+    # 信号不写，但 REPORT 消息仍生成（source=trace 是合法 worker）
+    msgs = update.get("protocol_messages") or []
+    assert len(msgs) == 1
+    assert msgs[0]["source"] == "trace"
 
 
 def test_short_service_name_normalized_to_canonical(monkeypatch):
@@ -264,6 +288,62 @@ def test_short_service_name_normalized_to_canonical(monkeypatch):
     assert update.get("fault_service") == "inventory-service"
 
 
+def test_hallucinated_time_range_degrades(monkeypatch):
+    """LLM 幻觉出格式非法的时间窗口（"下午3点"）→ 不写 State，anomaly_time_range 保持空。
+
+    对应面试/简历点：错误时间窗口不污染排查方向，与幻觉服务名降级同理。
+    """
+    def extractor(text):
+        return SignalExtraction(fault_service="inventory-service", anomaly_time_range="下午3点")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "logs", "summary": "下午3点出现大量超时"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert update.get("fault_service") == "inventory-service"
+    assert "anomaly_time_range" not in update, "格式非法的时间窗口不应写回 State"
+
+
+def test_hallucinated_change_time_window_degrades(monkeypatch):
+    """LLM 幻觉出格式非法的变更时间窗口（"昨天下午"）→ 不写 State。"""
+    def extractor(text):
+        return SignalExtraction(change_time_window="昨天下午")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 1, "worker": "change", "summary": "昨天下午有提交"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert "change_time_window" not in update, "格式非法的变更时间窗口不应写回 State"
+    # 信号不写，但 REPORT 消息仍生成
+    msgs = update.get("protocol_messages") or []
+    assert len(msgs) == 1
+    assert msgs[0]["source"] == "change"
+
+
+def test_time_range_with_spaces_still_written(monkeypatch):
+    """合法时间窗口带空格（"02:03 - 02:08"）照常写回 —— 校验不能误杀有效信号。"""
+    def extractor(text):
+        return SignalExtraction(anomaly_time_range="02:03 - 02:08")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "metrics", "summary": "02:03 - 02:08 p99 飙升"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    assert update.get("anomaly_time_range") == "02:03 - 02:08"
+
+
 def test_canonical_service_name_still_written(monkeypatch):
     """注册表内服务名照常写回 —— 校验屏障不影响正常信号传递（Demo 主链路）。"""
     def extractor(text):
@@ -279,3 +359,92 @@ def test_canonical_service_name_still_written(monkeypatch):
     update = _run(state)
     assert update.get("fault_service") == "inventory-service"
     assert update.get("anomaly_time_range") == "02:03-02:08"
+
+
+# ---------------------------------------------------------------------------
+# AMP 协议格式化 —— REPORT references 关联 call_id / ASK / PROPOSE / 幻觉拦截
+# ---------------------------------------------------------------------------
+
+def test_report_references_tool_call_ids(monkeypatch):
+    """REPORT 消息的 references 关联该 Worker 本轮的工具 call_id（工具层 → 证据层可追溯）。"""
+    from backend.amp.call_log import call_log
+
+    def extractor(text):
+        return SignalExtraction()
+
+    _patch_llm(monkeypatch, extractor)
+    # 模拟 metrics worker 在 round 0 的工具调用
+    call_log.record("call_aaa", "query_prometheus", "{}", "ok", 0.1, "success", "metrics", 0)
+    state = {
+        "round_results": [{"round": 0, "worker": "metrics", "summary": "p99 飙升"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    msgs = update.get("protocol_messages") or []
+    assert len(msgs) == 1
+    assert msgs[0]["type"] == "REPORT"
+    assert msgs[0]["source"] == "metrics"
+    assert "call_aaa" in msgs[0]["references"], "REPORT 应引用该 Worker 的工具 call_id"
+
+
+def test_ask_message_produced(monkeypatch):
+    """LLM 提取出 ask → 生成 ASK 消息写回 State。"""
+    def extractor(text):
+        return SignalExtraction(ask="OOM 是根因还是表象？需要继续深挖吗？")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 0, "worker": "logs", "summary": "发现 OOM 堆栈"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    msgs = update.get("protocol_messages") or []
+    types = [m["type"] for m in msgs]
+    assert "ASK" in types, f"应产出 ASK 消息，实际 {types}"
+    ask = next(m for m in msgs if m["type"] == "ASK")
+    assert "OOM 是根因还是表象" in ask["payload"]["question"]
+
+
+def test_propose_message_produced(monkeypatch):
+    """LLM 提取出 propose → 生成 PROPOSE 消息写回 State。"""
+    def extractor(text):
+        return SignalExtraction(propose="建议回滚 commit abc1234，参考分页查询方案")
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [{"round": 2, "worker": "change", "summary": "定位到 abc1234"}],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    msgs = update.get("protocol_messages") or []
+    types = [m["type"] for m in msgs]
+    assert "PROPOSE" in types, f"应产出 PROPOSE 消息，实际 {types}"
+    prop = next(m for m in msgs if m["type"] == "PROPOSE")
+    assert "回滚" in prop["payload"]["suggestion"]
+
+
+def test_report_generated_per_worker(monkeypatch):
+    """最近一轮有多个 Worker → 每个 Worker 一条 REPORT（并行扇出收敛后统一格式化）。"""
+    def extractor(text):
+        return SignalExtraction()
+
+    _patch_llm(monkeypatch, extractor)
+    state = {
+        "round_results": [
+            {"round": 0, "worker": "metrics", "summary": "CPU 正常"},
+            {"round": 0, "worker": "trace", "summary": "payment 慢"},
+        ],
+        "fault_service": None,
+        "anomaly_time_range": None,
+        "change_time_window": None,
+    }
+    update = _run(state)
+    msgs = update.get("protocol_messages") or []
+    sources = {m["source"] for m in msgs if m["type"] == "REPORT"}
+    assert {"metrics", "trace"} <= sources, f"每个 Worker 一条 REPORT，实际 {sources}"

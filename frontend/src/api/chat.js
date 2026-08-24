@@ -10,7 +10,7 @@ const api = axios.create({
  * @param {string} query
  * @param {string} conversationId
  * @param {object} callbacks - { onStart, onRoundStart, onRoundEnd, onWorkerStart,
- *   onWorkerDone, onFinalAnswer, onApprovalPending, onActionResult, onError, onEnd }
+ *   onWorkerDone, onAmpMessage, onFinalAnswer, onApprovalPending, onActionResult, onError, onEnd }
  * @returns {AbortController}
  */
 export async function chatStream(query, conversationId, callbacks) {
@@ -95,6 +95,7 @@ export function handleEventBlock(block, callbacks) {
     case 'round_end': callbacks.onRoundEnd?.(data); break
     case 'worker_start': callbacks.onWorkerStart?.(data); break
     case 'worker_done': callbacks.onWorkerDone?.(data); break
+    case 'amp_message': callbacks.onAmpMessage?.(data); break
     case 'final_answer': callbacks.onFinalAnswer?.(data); break
     case 'approval_pending': callbacks.onApprovalPending?.(data); break
     case 'action_result': callbacks.onActionResult?.(data); break

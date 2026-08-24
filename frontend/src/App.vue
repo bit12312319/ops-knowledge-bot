@@ -41,6 +41,7 @@
       <div v-if="tracePanelVisible" class="trace-panel">
         <AgentTrace
           :workers="currentSession?.workers || []"
+          :protocolMessages="currentSession?.protocolMessages || []"
           :finalAnswer="currentSession?.finalAnswer || ''"
           :degradedWorkers="currentSession?.degradedWorkers || []"
         />
@@ -133,6 +134,7 @@ function handleSend(query) {
   // 重置状态
   const s = ensureSession(activeId.value)
   s.workers = []
+  s.protocolMessages = []
   s.finalAnswer = ''
   s.degradedWorkers = []
   // 清除上一轮的审批卡：新查询会 supersede 线程上挂起的 interrupt，
@@ -175,6 +177,13 @@ function handleSend(query) {
         worker.output = data.output || ''
         worker.resultKey = data.result_key
         worker.endTime = new Date()
+      }
+    },
+    onAmpMessage(data) {
+      // AMP 消息链：累积 signal_extract 推来的 REPORT/ASK/PROPOSE
+      const msgs = data.messages || []
+      if (msgs.length) {
+        s.protocolMessages = [...(s.protocolMessages || []), ...msgs]
       }
     },
     onFinalAnswer(data) {

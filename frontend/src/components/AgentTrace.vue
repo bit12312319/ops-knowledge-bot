@@ -72,6 +72,33 @@
       <el-empty description="等待 Supervisor 调度 Worker" :image-size="80" />
     </div>
 
+    <!-- AMP 消息链（证据链可视化） -->
+    <div v-if="protocolMessages?.length" class="amp-chain">
+      <div class="amp-header">
+        <h4>证据链（AMP 消息）</h4>
+        <el-tag size="small" type="info">{{ protocolMessages.length }} 条</el-tag>
+      </div>
+      <div
+        v-for="(m, mIdx) in protocolMessages"
+        :key="mIdx"
+        :class="['amp-message', `amp-${m.type.toLowerCase()}`]"
+      >
+        <div class="amp-msg-header">
+          <span class="amp-type">{{ m.type }}</span>
+          <span class="amp-source">{{ formatWorkerName(m.source) }}</span>
+          <span class="amp-round" v-if="m.round !== undefined">R{{ m.round }}</span>
+        </div>
+        <div class="amp-payload">
+          <template v-if="m.type === 'REPORT'">{{ truncate(m.payload?.summary || '', 120) }}</template>
+          <template v-else-if="m.type === 'ASK'">❓ {{ truncate(m.payload?.question || '', 120) }}</template>
+          <template v-else-if="m.type === 'PROPOSE'">💡 {{ truncate(m.payload?.suggestion || '', 120) }}</template>
+        </div>
+        <div class="amp-refs" v-if="m.references?.length">
+          引用 {{ m.references.length }} 条证据
+        </div>
+      </div>
+    </div>
+
     <!-- 最终答案摘要 -->
     <div v-if="finalAnswer" class="final-answer-summary">
       <h4>最终答案</h4>
@@ -97,6 +124,7 @@ import { Loading, CircleCheckFilled } from '@element-plus/icons-vue'
 
 const props = defineProps({
   workers: { type: Array, default: () => [] },
+  protocolMessages: { type: Array, default: () => [] },
   finalAnswer: { type: String, default: '' },
   degradedWorkers: { type: Array, default: () => [] },
 })
@@ -275,6 +303,106 @@ function truncate(text, maxLen) {
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.amp-chain {
+  margin-top: 16px;
+  padding: 12px;
+  background: #f4f4f5;
+  border-radius: 8px;
+  border: 1px solid #e4e7ed;
+}
+
+.amp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.amp-header h4 {
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin: 0;
+}
+
+.amp-message {
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: #fff;
+  border-left: 3px solid #909399;
+}
+
+.amp-message:last-child {
+  margin-bottom: 0;
+}
+
+.amp-report {
+  border-left-color: #409eff;
+}
+
+.amp-ask {
+  border-left-color: #e6a23c;
+}
+
+.amp-propose {
+  border-left-color: #67c23a;
+}
+
+.amp-msg-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.amp-type {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: #f0f2f5;
+  color: #606266;
+}
+
+.amp-report .amp-type {
+  background: #ecf5ff;
+  color: #409eff;
+}
+
+.amp-ask .amp-type {
+  background: #fdf6ec;
+  color: #e6a23c;
+}
+
+.amp-propose .amp-type {
+  background: #f0f9eb;
+  color: #67c23a;
+}
+
+.amp-source {
+  font-size: 12px;
+  font-weight: 500;
+  color: #303133;
+}
+
+.amp-round {
+  font-size: 11px;
+  color: #909399;
+}
+
+.amp-payload {
+  font-size: 12px;
+  color: #606266;
+  line-height: 1.5;
+}
+
+.amp-refs {
+  font-size: 11px;
+  color: #c0c4cc;
+  margin-top: 2px;
 }
 
 .final-answer-summary {

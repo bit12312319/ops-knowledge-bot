@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+import uuid
 from datetime import datetime, timezone
 from langgraph.types import Send, interrupt  # Send: 并行扇出; interrupt: action_execute 冻结等审批
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
 
 from backend.config import settings
 from backend.factory import worker_llm
+from backend.memory.extract import estimate_tokens
 from backend.prompts import (
     SUMMARY_PROMPT, SUPERVISOR_ROUTER_PROMPT, SIGNAL_EXTRACT_PROMPT, ACTION_PROPOSE_PROMPT,
 )
@@ -15,7 +17,7 @@ from backend.supervisor.models import (
     SupervisorState, SupervisorDecision, WorkerAssignment, SignalExtraction,
     ActionProposal,
 )
-from backend.supervisor.service_registry import normalize_service_name
+from backend.supervisor.service_registry import normalize_service_name, is_valid_time_range
 # 模块级导入便于测试 monkeypatch（TestTask 6 直接替换这三个函数验证批准/拒绝路径）
 from backend.supervisor.action_executor import (
     execute_action, verify_recovery, generate_alternative,
@@ -29,7 +31,10 @@ logger = logging.getLogger(__name__)
 # ============================================================================
 
 async def summary_node(state: SupervisorState) -> dict:
-    """综合所有 Worker 结果，生成最终诊断报告。"""
+    """综合所有 Worker 结果，生成最终诊断报告。
+
+    LLM 调用兜底：组装后的 prompt 精确计数，超限缩小每段截断重建；LLM 异常降级不炸链路。
+    """
     llm = worker_llm
 
     agent_labels = {
@@ -41,40 +46,52 @@ async def summary_node(state: SupervisorState) -> dict:
         "topology_result": ("topology_agent", state.get("topology_available", False)),
     }
 
-    sections = []
-    for key, (label, was_dispatched) in agent_labels.items():
-        val = state.get(key)
-        if not val:
-            if was_dispatched:
-                sections.append("### " + label + "\n[数据缺失 —— Agent 已分发但未返回结果]")
-            else:
-                sections.append("### " + label + "\n[未分发 —— 与此查询无关]")
-        else:
-            truncated = val[:2000] if len(val) > 2000 else val
-            sections.append("### " + label + "\n" + truncated)
-
     # 注意：不做"全部 Worker 为空就返回数据不足"的早退。
     # 让 LLM 自己区分两种场景（SUMMARY_PROMPT 已有对应规则）：
     #  - 非运维问题（问候/你是谁）→ 按安全守则第 2 条说明职责范围
     #  - 真运维问题但数据源全挂 → 按末尾规则输出"诊断数据不足"
     # 早退会导致问候类问题也被回"诊断数据不足"，体验很差。
     user_query = state["user_query"]
-    combined = "\n\n".join(sections)
-
-    prompt = (
-        "用户查询: " + user_query + "\n\n"
-        "Agent 分析结果:\n\n" + combined + "\n\n"
-        "请按照要求的格式综合生成最终诊断报告。"
-        "务必具体，按名称引用各 Agent 的发现，并明确区分数据缺失与正常发现。"
-    )
     context_block = build_context_block(state)
-    if context_block:
-        prompt += "\n\n## 对话上下文（本会话历史与跨会话回忆，回答时可引用）\n" + context_block
 
-    response = llm.invoke([
-        SystemMessage(content=SUMMARY_PROMPT),
-        HumanMessage(content=prompt),
-    ])
+    def build_prompt(section_cap: int) -> str:
+        sections = []
+        for key, (label, was_dispatched) in agent_labels.items():
+            val = state.get(key)
+            if not val:
+                if was_dispatched:
+                    sections.append("### " + label + "\n[数据缺失 —— Agent 已分发但未返回结果]")
+                else:
+                    sections.append("### " + label + "\n[未分发 —— 与此查询无关]")
+            else:
+                sections.append("### " + label + "\n" + val[:section_cap])
+        combined = "\n\n".join(sections)
+        prompt = (
+            "用户查询: " + user_query + "\n\n"
+            "Agent 分析结果:\n\n" + combined + "\n\n"
+            "请按照要求的格式综合生成最终诊断报告。"
+            "务必具体，按名称引用各 Agent 的发现，并明确区分数据缺失与正常发现。"
+        )
+        if context_block:
+            prompt += "\n\n## 对话上下文（本会话历史与跨会话回忆，回答时可引用）\n" + context_block
+        return prompt
+
+    # 兜底防线：组装后精确计数，超限缩小每段截断长度直到放得下（下限 200 字符/段）
+    section_cap = 2000
+    prompt = build_prompt(section_cap)
+    while estimate_tokens(prompt) > settings.MAX_CONTEXT_TOKENS and section_cap > 200:
+        section_cap //= 2
+        prompt = build_prompt(section_cap)
+
+    try:
+        response = llm.invoke([
+            SystemMessage(content=SUMMARY_PROMPT),
+            HumanMessage(content=prompt),
+        ])
+    except Exception as e:
+        logger.warning("summary LLM 调用失败（降级，不炸链路）: %s", e)
+        fallback = "诊断过程出错：汇总 LLM 调用失败，请稍后重试。可查看右侧各 Worker 的执行结果。"
+        return {"final_answer": fallback, "messages": [AIMessage(content=fallback)]}
 
     return {"final_answer": response.content, "messages": [AIMessage(content=response.content)]}
 
@@ -84,32 +101,44 @@ async def summary_node(state: SupervisorState) -> dict:
 # ============================================================================
 
 
+def _serialize_history(messages) -> list[str]:
+    """把 LangChain 消息序列化成 'role: content' 列表（chronological，每条截断 1000 字符）。"""
+    lines = []
+    for msg in messages or []:
+        if not isinstance(msg, BaseMessage):
+            continue
+        role = "user" if isinstance(msg, HumanMessage) else (
+            "assistant" if isinstance(msg, AIMessage) else "system"
+        )
+        lines.append(f"{role}: {str(msg.content or '')[:1000]}")
+    return lines
+
+
 def build_context_block(state: SupervisorState) -> str:
     """构建注入 router/summary prompt 的上下文块。
 
-    组成：滚动摘要 + 最近 N 轮原文 + 跨会话回忆。prompt 有界：
-    原文每条截断 2000 字，只取最近 CONTEXT_RAW_TURNS 轮。
+    动态压缩：按 messages 的 token 估算自适应展示方式。
+    - 未超阈值：展示全部对话原文（不截断、零信息损失、不触发压缩）
+    - 超阈值：展示滚动摘要 + 最近 CONTEXT_RAW_TURNS 轮（prompt 有界）
+    另含跨会话回忆。
     """
     parts = []
 
     summary = state.get("conversation_summary") or ""
+    all_lines = _serialize_history(state.get("messages", []))
+
+    over_threshold = estimate_tokens("\n".join(all_lines)) > settings.CONTEXT_TOKEN_THRESHOLD
+
     if summary:
         parts.append(f"## 本会话累计摘要\n{summary}")
 
-    raw_turns = settings.CONTEXT_RAW_TURNS
-    user_assistant_pairs = []
-    for msg in reversed(state.get("messages", [])):
-        if isinstance(msg, BaseMessage):
-            role = "user" if isinstance(msg, HumanMessage) else (
-                "assistant" if isinstance(msg, AIMessage) else "system"
-            )
-            content = str(msg.content or "")[:2000]
-            user_assistant_pairs.append(f"{role}: {content}")
-        if len(user_assistant_pairs) >= raw_turns * 2:
-            break
-    if user_assistant_pairs:
-        recent = list(reversed(user_assistant_pairs))
-        parts.append("## 最近对话\n" + "\n".join(recent))
+    if over_threshold:
+        recent = all_lines[-settings.CONTEXT_RAW_TURNS * 2:]
+        if recent:
+            parts.append("## 最近对话\n" + "\n".join(recent))
+    else:
+        if all_lines:
+            parts.append("## 对话原文\n" + "\n".join(all_lines))
 
     recalled = state.get("recalled_memories") or []
     if recalled:
@@ -154,10 +183,11 @@ async def memory_recall_node(state: SupervisorState) -> dict:
 
 
 async def memory_extract_node(state: SupervisorState) -> dict:
-    """写节点：summary 之后抽取关键事实 + 更新累计摘要，写入 ChromaDB + SQLite。
+    """写节点：summary 之后抽取关键事实；对话超阈值时才做全量压缩摘要。
 
     只读 final_answer、只写自己的存储，绝不 return final_answer。
     final_answer 为空（错误/降级路径）时跳过本轮。
+    短对话只提事实、不压缩（省 LLM 开销、保留原文）；长对话才触发压缩。
     """
     from backend.memory.extract import extract_memory
     from backend.memory.store import async_add_message, async_upsert_conversation
@@ -171,31 +201,47 @@ async def memory_extract_node(state: SupervisorState) -> dict:
     if not final_answer or not conversation_id:
         return {}
 
-    old_summary = state.get("conversation_summary") or ""
-    result = await extract_memory(user_query, assistant_text, old_summary)
+    # token 估算决定是否需要压缩（对话接近窗口上限才触发）
+    history_text = "\n".join(_serialize_history(state.get("messages", [])))
+    need_summary = estimate_tokens(history_text) > settings.CONTEXT_TOKEN_THRESHOLD
+
+    result = await extract_memory(
+        user_query,
+        assistant_text,
+        state.get("conversation_summary") or "",
+        need_summary=need_summary,
+        history_text=history_text if need_summary else "",
+    )
     if result is None:
         return {}
 
     key_facts = result["key_facts"]
-    updated_summary = result["updated_summary"]
+    updated_summary = result.get("updated_summary")  # 仅压缩模式下非 None
     round_data = [
         {"round": r.get("round", 0), "worker": r.get("worker", ""), "summary": r.get("summary", "")[:500]}
         for r in (state.get("round_results") or [])
     ]
 
-    # 首轮生成标题（首句截断 20 字）
-    title = None
-    if not old_summary:
-        title = (user_query[:20] + ("…" if len(user_query) > 20 else ""))
+    # 首轮生成标题（首句截断 20 字）。用 messages 长度判断首轮：
+    # 首轮此时为 [Human, AI] 共 2 条；未压缩时 old_summary 恒空，不能再用它判首轮（否则标题每轮重写）
+    is_first_turn = len(state.get("messages", []) or []) <= 2
+    title = (user_query[:20] + ("…" if len(user_query) > 20 else "")) if is_first_turn else None
 
     for fact in key_facts:
         await asyncio.to_thread(add_memory, conversation_id, fact, datetime.now(timezone.utc).isoformat())
-    await async_upsert_conversation(conversation_id, title=title, summary=updated_summary)
+    # summary 仅在压缩时更新；未压缩时保持 SQLite 原值（防御：即使 extract 返回了摘要也不写）
+    summary_to_write = updated_summary if need_summary else None
+    await async_upsert_conversation(conversation_id, title=title, summary=summary_to_write)
     await async_add_message(conversation_id, "user", user_query, round_data)
     await async_add_message(conversation_id, "assistant", assistant_text, round_data)
 
-    logger.info("会话 %s 记忆抽取完成: %d 条事实, 摘要 %d 字", conversation_id, len(key_facts), len(updated_summary))
-    return {"conversation_summary": updated_summary}
+    logger.info(
+        "会话 %s 记忆抽取完成: %d 条事实%s",
+        conversation_id, len(key_facts),
+        f"，摘要 {len(updated_summary)} 字（触发压缩）" if need_summary else "（未压缩，保留原文）",
+    )
+    # 仅压缩时更新 conversation_summary；未压缩则保留 checkpoint 原值
+    return {"conversation_summary": updated_summary} if need_summary else {}
 
 # ============================================================================
 # HITL —— 动作提案节点（summary 之后，判断该不该弹审批）
@@ -276,8 +322,9 @@ def build_supervisor_prompt(
     current_round: int,
     context_block: str = "",
     signal_context: str = "",
+    amp_context: str = "",
 ) -> str:
-    """构建 Supervisor 决策 Prompt，含 Worker 目录 + 历史结果 + 已确认信号"""
+    """构建 Supervisor 决策 Prompt，含 Worker 目录 + 历史结果 + 已确认信号 + 未决 AMP 请求"""
     history_text = ""
     if round_history:
         items = []
@@ -297,6 +344,10 @@ def build_supervisor_prompt(
     )
     if signal_context:
         prompt += "\n\n## 当前已确认线索（驱动下一轮查询，优先使用缩小范围）\n" + signal_context
+    if amp_context:
+        # AMP 闭环：Worker 的 ASK（请求裁决）与 PROPOSE（下一步建议）注入决策，
+        # Supervisor 据此直接回答或派更窄的查询 —— 双层通信在本项目的落点
+        prompt += "\n\n## 待裁决的 Worker 请求（ASK / PROPOSE，需给出决策）\n" + amp_context
     if context_block:
         prompt += "\n\n## 对话上下文（含会话摘要/最近对话/历史回忆，可参考，勿重复检索）\n" + context_block
     return prompt
@@ -372,7 +423,25 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
     if state.get("change_time_window"):
         signal_parts.append(f"- 变更时间窗口: {state['change_time_window']}")
     signal_context = "\n".join(signal_parts)
-    prompt = build_supervisor_prompt(user_query, list(round_history), current_round, context_block, signal_context)
+
+    # AMP 闭环：从 protocol_messages 提取未决的 ASK / PROPOSE，注入决策 prompt。
+    # 这些是 Worker 显式的"求助 / 提方案"，Supervisor 需要在下一轮决策中直接回答
+    # 或派更窄的查询去补证据 —— 双层通信的关键一环。
+    amp_parts = []
+    for msg in (state.get("protocol_messages") or []):
+        if not isinstance(msg, dict):
+            continue
+        mtype = msg.get("type")
+        if mtype == "ASK":
+            amp_parts.append(f"- [Round {msg.get('round', '?')}][{msg.get('source', '?')}] 求助: {msg.get('payload', {}).get('question', '')[:200]}")
+        elif mtype == "PROPOSE":
+            amp_parts.append(f"- [Round {msg.get('round', '?')}][{msg.get('source', '?')}] 建议: {msg.get('payload', {}).get('suggestion', '')[:200]}")
+    amp_context = "\n".join(amp_parts)
+
+    prompt = build_supervisor_prompt(
+        user_query, list(round_history), current_round, context_block,
+        signal_context, amp_context,
+    )
 
     # 重试：结构化输出偶发失败（API 限流 / 5xx / 返回格式校验失败）
     decision: SupervisorDecision | None = None
@@ -424,20 +493,40 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
 # 信号提取节点 —— 激活跨 Agent 信号字段（fault_service / anomaly_time_range / change_time_window）
 # ============================================================================
 
+def _is_tool_error_summary(summary: str) -> bool:
+    """判断 Worker 结果摘要是否为工具失败/降级错误（不应进入 AMP 证据链）。
+
+    两类：
+      - JSON 错误：{"error": "...", "tool": "...", "error_type": "..."}
+      - Agent 兜底错误：[xxx 执行失败: ...]
+    """
+    s = summary.strip()
+    if not s:
+        return True  # 空结果不是有效证据
+    if s.startswith("{"):
+        return '"error"' in s and '"tool"' in s
+    if s.startswith("["):
+        return "执行失败" in s or "未知 Worker" in s
+    return False
+
+
 async def signal_extract_node(state: SupervisorState) -> dict:
-    """信号提取节点 —— 从最近一轮 Worker 结果中提取跨 Agent 信号并写回 State。
+    """信号提取 + AMP 协议格式化节点 —— 从最近一轮 Worker 结果提取信号并生成消息。
 
     设计要点：
     1. 串行执行（Send 并行扇出收敛后才跑一次），写普通通道无并发冲突。
-    2. 只填一次：字段已有值则不覆盖，允许后续轮次补填（如 Logs 事后发现服务名）。
-    3. 提取失败静默降级，返回空 dict，不影响图继续执行。
+    2. 信号只填一次：字段已有值则不覆盖，允许后续轮次补填（如 Logs 事后发现服务名）。
+    3. 提取失败静默降级，不影响图继续执行。
+    4. AMP：确定性生成 REPORT 消息（每个 Worker 一条，references 关联该 Worker 的工具 call_id）；
+       LLM 顺带提取 ASK / PROPOSE 生成对应消息；消息过双重校验后写回 State.protocol_messages。
+       —— 信号填满不再提前 return：信号字段可跳过，但消息生成每轮都要执行。
     """
-    # 已有信号全填满则无需提取，省一次 LLM 调用
-    need_fault = not state.get("fault_service")
-    need_window = not state.get("anomaly_time_range")
-    need_change_window = not state.get("change_time_window")
-    if not (need_fault or need_window or need_change_window):
-        return {}
+    from backend.amp.models import AgentMessage, MessageType, validate_message
+    from backend.amp.call_log import call_log
+    from backend.agents import WORKER_REGISTRY
+    from backend.supervisor.service_registry import (
+        register_message, is_reference_valid,
+    )
 
     round_results = state.get("round_results") or []
     if not round_results:
@@ -449,40 +538,133 @@ async def signal_extract_node(state: SupervisorState) -> dict:
     if not recent:
         return {}
 
+    # 信号字段仍可补填（need_* 为 True 才调 LLM 提取信号；全满则跳过信号字段但不跳过消息）
+    need_fault = not state.get("fault_service")
+    need_window = not state.get("anomaly_time_range")
+    need_change_window = not state.get("change_time_window")
+    need_llm = need_fault or need_window or need_change_window
+
     summary_text = "\n".join(
         f"[{r.get('worker', '?')}] {r.get('summary', '')}" for r in recent
     )
 
-    from backend.factory import decision_llm
-
-    try:
-        structured_llm = decision_llm.with_structured_output(
-            SignalExtraction, method="function_calling"
-        )
-        extraction = structured_llm.invoke([
-            SystemMessage(content=SIGNAL_EXTRACT_PROMPT),
-            HumanMessage(content=summary_text),
-        ])
-    except Exception as e:
-        logger.warning("信号提取失败（忽略，链路继续）: %s", e)
-        return {}
-
     update: dict = {}
-    if need_fault and extraction.fault_service:
-        # 信号校验屏障：写回 State 前过已知服务注册表，防 LLM 幻觉服务名污染排查链。
-        # 命中 → 归一化为规范名写回；未命中 → 降级为空字段（原始线索仍在 round_results 不丢）。
-        normalized = normalize_service_name(extraction.fault_service)
-        if normalized:
-            update["fault_service"] = normalized
+    extraction = None
+    if need_llm:
+        from backend.factory import decision_llm
+
+        try:
+            structured_llm = decision_llm.with_structured_output(
+                SignalExtraction, method="function_calling"
+            )
+            extraction = structured_llm.invoke([
+                SystemMessage(content=SIGNAL_EXTRACT_PROMPT),
+                HumanMessage(content=summary_text),
+            ])
+        except Exception as e:
+            logger.warning("信号提取失败（忽略，链路继续）: %s", e)
+            extraction = None
+
+        if extraction is not None:
+            if need_fault and extraction.fault_service:
+                # 信号校验屏障：写回 State 前过已知服务注册表，防 LLM 幻觉服务名污染排查链。
+                # 命中 → 归一化为规范名写回；未命中 → 降级为空字段（原始线索仍在 round_results 不丢）。
+                normalized = normalize_service_name(extraction.fault_service)
+                if normalized:
+                    update["fault_service"] = normalized
+                else:
+                    logger.info("信号提取: 服务名 %r 未命中注册表，降级为空字段", extraction.fault_service)
+            if need_window and extraction.anomaly_time_range:
+                if is_valid_time_range(extraction.anomaly_time_range):
+                    update["anomaly_time_range"] = extraction.anomaly_time_range
+                else:
+                    logger.info("信号提取: 时间窗口 %r 格式不合法，降级为空字段", extraction.anomaly_time_range)
+            if need_change_window and extraction.change_time_window:
+                if is_valid_time_range(extraction.change_time_window):
+                    update["change_time_window"] = extraction.change_time_window
+                else:
+                    logger.info("信号提取: 变更时间窗口 %r 格式不合法，降级为空字段", extraction.change_time_window)
+
+    # ── AMP 协议格式化 ──────────────────────────────────────────────
+    known_sources = set(WORKER_REGISTRY.keys())
+    messages: list[dict] = []
+
+    # 1. 确定性生成 REPORT：每个 Worker 每条，references 关联该 Worker 的工具 call_id。
+    # 去重：round_results 里同一 Worker 同轮可能有 2 个条目（router 的 instruction + worker 的 analysis），
+    # 用 {worker: entry} 后到覆盖先到 —— worker_executor 的分析在 router 指令之后，保留实际结果。
+    report_by_worker: dict[str, dict] = {}
+    for r in recent:
+        report_by_worker[r.get("worker", "")] = r
+
+    for worker, r in report_by_worker.items():
+        summary = (r.get("summary") or "").strip()
+        # 跳过工具失败/错误 JSON：不把降级错误当证据（summary 节点仍能从 state 原始结果看到数据缺失）
+        if _is_tool_error_summary(summary):
+            logger.info("AMP REPORT 跳过（工具失败，不污染证据链）: %s", worker)
+            continue
+        call_ids = call_log.get_by_worker_round(worker, latest_round)
+        try:
+            msg = AgentMessage(
+                msg_id=uuid.uuid4().hex[:12],
+                type=MessageType.REPORT,
+                source=worker,
+                round=latest_round,
+                payload={"summary": summary[:1000]},
+                references=call_ids,
+            )
+        except Exception as e:
+            logger.warning("REPORT 消息构造失败（丢弃）: %s", e)
+            continue
+        if validate_message(msg, known_sources, is_reference_valid):
+            register_message(msg.msg_id)
+            messages.append(msg.model_dump())
+            logger.info("AMP REPORT: %s round=%d refs=%d", msg.source, msg.round, len(msg.references))
         else:
-            logger.info("信号提取: 服务名 %r 未命中注册表，降级为空字段", extraction.fault_service)
-    if need_window and extraction.anomaly_time_range:
-        update["anomaly_time_range"] = extraction.anomaly_time_range
-    if need_change_window and extraction.change_time_window:
-        update["change_time_window"] = extraction.change_time_window
+            logger.info("AMP REPORT 校验失败，丢弃: source=%r", worker)
+
+    # 2. LLM 顺带提取 ASK / PROPOSE
+    # source 取被引用的 REPORT 的 source（提出疑问/建议的那个 Worker），
+    # 保证 source ∈ WORKER_REGISTRY（校验屏障要求），而不是 signal_extract 节点本身。
+    if extraction is not None:
+        ref_source = messages[-1]["source"] if messages else ""
+        if extraction.ask:
+            try:
+                ask_msg = AgentMessage(
+                    msg_id=uuid.uuid4().hex[:12],
+                    type=MessageType.ASK,
+                    source=ref_source,
+                    round=latest_round,
+                    payload={"question": extraction.ask[:500]},
+                    references=[m["msg_id"] for m in messages[-1:]] if messages else [],
+                )
+                if validate_message(ask_msg, known_sources, is_reference_valid):
+                    register_message(ask_msg.msg_id)
+                    messages.append(ask_msg.model_dump())
+                    logger.info("AMP ASK (%s): %s", ref_source, extraction.ask[:60])
+            except Exception as e:
+                logger.warning("ASK 消息构造失败（忽略）: %s", e)
+        if extraction.propose:
+            try:
+                prop_msg = AgentMessage(
+                    msg_id=uuid.uuid4().hex[:12],
+                    type=MessageType.PROPOSE,
+                    source=ref_source,
+                    round=latest_round,
+                    payload={"suggestion": extraction.propose[:500]},
+                    references=[m["msg_id"] for m in messages[-1:]] if messages else [],
+                )
+                if validate_message(prop_msg, known_sources, is_reference_valid):
+                    register_message(prop_msg.msg_id)
+                    messages.append(prop_msg.model_dump())
+                    logger.info("AMP PROPOSE (%s): %s", ref_source, extraction.propose[:60])
+            except Exception as e:
+                logger.warning("PROPOSE 消息构造失败（忽略）: %s", e)
+
+    if messages:
+        update["protocol_messages"] = messages
 
     if update:
-        logger.info("信号提取: %s", update)
+        logger.info("信号提取 + AMP: %s", {k: v for k, v in update.items() if k != "protocol_messages"})
     return update
 
 
@@ -578,6 +760,11 @@ async def worker_executor_node(state: SupervisorState) -> dict:
     if agent is None:
         logger.error(f"未知 Worker 类型: {worker_type}")
         return {result_key: f"[未知 Worker 类型: {worker_type}]", avail_key: False}
+
+    # call_id 全链路：注入当前 (worker, round) 上下文，BaseTool._run 据此把 call_id
+    # 关联到正确的 Worker/轮次（工具层不知道自己在哪个 Worker，由编排层注入）
+    from backend.amp.call_log import set_context
+    set_context(worker_type, current_round)
 
     # HistoryAgent 支持 round 参数，其他 Agent 忽略
     try:

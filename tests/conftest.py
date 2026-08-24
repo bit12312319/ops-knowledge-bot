@@ -23,11 +23,15 @@ import backend.config  # noqa: F401,E402
 
 @pytest.fixture(autouse=True)
 def _clear_tool_cache():
-    """每个测试后清空工具层哈希缓存，防止 A 测试的缓存漏给 B 测试。"""
+    """每个测试后清空工具层哈希缓存 + AMP call_log/msg 注册表，防止 A 测试状态漏给 B。"""
     from backend.tools import base as base_mod
+    from backend.amp.call_log import call_log
+    from backend.supervisor.service_registry import clear_msg_registry
 
     yield
     base_mod._tool_cache.clear()
+    call_log.clear()
+    clear_msg_registry()
 
 
 @pytest.fixture()
