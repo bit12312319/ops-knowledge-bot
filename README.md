@@ -67,7 +67,7 @@ graph TB
 - **混合检索 RAG 管线**：BM25 稀疏检索（jieba 分词）+ BGE-M3 稠密向量 + RRF 融合 + Cross-Encoder 重排序，插件化可插拔扩展
 - **SSE 实时可视化**：`astream_events` 流式推送，右侧面板展示每个 Worker 的实时执行状态与返回结果
 - **错误降级韧性**：Worker 级 try/except + 全局降级标记，部分系统不可达时其余 Worker 继续执行
-- **真实 + 模拟数据分层**：Prometheus 真实指标 + Loki/Jaeger 模拟故障数据 + GitHub 真实 API + 自建 20 条运维案例知识库
+- **真实 + 模拟数据分层**：Prometheus 真实指标 + Loki/Jaeger 模拟故障数据 + GitHub 真实 API + 自建 1000+ 条运维案例知识库
 - **双 LLM 提供商**：OpenAI / DeepSeek 一键切换，配置文件驱动
 - **人在回路**：变更回滚等破坏性操作建议前暂停等待人工批准（LangGraph `interrupt_before`）
 
@@ -238,7 +238,7 @@ sequenceDiagram
 
 | 特性 | 实现 |
 |---|---|
-| **插件化检索管线** | `RetrievalPipeline` 抽象，Stage 0-4 可插拔替换，配置驱动切换（纯向量 / 混合 / 混合+重排） |
+| **插件化检索管线** | `RetrievalPipeline` 抽象，Stage 0-4 可插拔替换，配置驱动切换（纯向量 / 混合 / 混合+重排）；主路径为混合（hybrid），精排可切换 |
 | **混合检索** | BM25 稀疏检索 + BGE-M3 稠密检索并行，RRF 融合，互补精确匹配与语义理解 |
 | **SSE 流式推送** | LangGraph `astream_events` → SSE → 前端 `EventSource`，15s 心跳防断连 |
 | **错误降级** | Worker 级 try/except + `degraded_workers` 标记 + 全失败 bailout |
@@ -254,8 +254,8 @@ sequenceDiagram
 |---|---|---|
 | **MTTD 压缩** | 从 30min（人工排查）→ ~45s（自动诊断） | 基于 Demo 场景"支付系统延迟飙升" |
 | **并行 Worker 耗时** | Metrics + Trace 并行执行，总耗时 = max(单 Worker)，而非 sum | 2 个并行 Worker 约 5-8s vs 串行 10-15s |
-| **RAG 检索延迟** | BM25: <50ms · BGE-M3: ~200ms · Reranker: ~100ms | 20 条知识库，CPU 模式 |
-| **知识库准确率** | 人工抽样验证，案例 #14（OOM 匹配）命中目标 | 文档量小（20 条），暂不以 MRR/NDCG 为主要指标 |
+| **RAG 检索延迟** | BM25: <50ms · BGE-M3: ~200ms · Reranker: ~100ms | 1073 条案例库，CPU 模式 |
+| **知识库准确率** | 10 条人工标注测试集实测：MRR 0.753 · NDCG@10 0.603 · Recall@5 80% · Recall@10 100% | `debug/eval_rag.py` hybrid 模式 |
 
 ---
 
@@ -293,7 +293,7 @@ ops-knowledge-bot/
 │   │   └── reranker.py                  #   Cross-Encoder 重排序
 │   └── data/
 │       ├── topology.json                # 服务拓扑（Demo 场景对齐）
-│       └── knowledge_base/              # 20 条运维事故案例
+│       └── knowledge_base/              # 1000+ 条运维事故案例
 ├── frontend/
 │   └── src/
 │       ├── App.vue

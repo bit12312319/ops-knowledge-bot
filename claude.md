@@ -32,7 +32,7 @@
                         ├── Worker 2: 日志分析 Agent → Loki（Docker + 模拟日志）
                         ├── Worker 3: 链路追踪 Agent → Jaeger（Docker + 模拟 trace）
                         ├── Worker 4: 变更审查 Agent → GitHub API（默认 Mock，可切真实）
-                        ├── Worker 5: 历史案例 Agent → ChromaDB RAG（真实数据，100+ 案例）
+                        ├── Worker 5: 历史案例 Agent → ChromaDB RAG（真实数据，1000+ 案例）
                         └── Worker 6: 资源拓扑 Agent → 模拟拓扑 JSON
                                 ↓
                         汇总节点 → 综合研判 → 动作提案（HITL）
@@ -282,13 +282,13 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 
   - **Stage 1 (BM25 稀疏检索)**: 利用 `rank_bm25` 库 + `jieba` 中文分词，对知识库文档构建倒排索引。处理精确术语匹配（如 "OOM"、"NullPointerException"）场景，弥补纯向量检索对专业术语召回不足的短板
   - **Stage 2 (BGE-M3 稠密检索)**: 沿用现有 ChromaDB 向量检索，处理语义相似场景（如 "内存不够" ↔ "heap space 耗尽"）
-  - **Stage 3 (RRF 融合)**: 对 BM25 和 BGE-M3 各自返回的 top-K×N 结果做 Reciprocal Rank Fusion，取交集/并集后按加权排名合并。k 参数默认 60
+  - **Stage 3 (RRF 融合)**: 对 BM25 和 BGE-M3 各自返回的 top-K×N 结果做 Reciprocal Rank Fusion，取交集/并集后按加权排名合并。k 参数默认 20
   - **Stage 4 (Cross-Encoder 重排序)**: 使用 `BAAI/bge-reranker-v2-m3` 对候选集逐对打分，精排后输出最终结果。重排序模块设计为可插拔接口，初期已实现但在小数据量场景可配置跳过（性能考虑）
   - **Stage 5 (置信度闸门)**: 检索出口检查最高分是否低于阈值，低于则不返回低质量文档，而是返回显式的"历史库无高置信匹配"信号（History Worker 明确报告无匹配，汇总不拿历史案例当依据，结论落在实时观测数据上）。稠密分数与精排分数两个分布分开标定：混合模式默认 0.5（实测相关 top-1 稠密分 0.72~0.79、无关 0.34~0.45），精排模式独立阈值字段；仅稀疏命中无稠密分数时保守放行，不误杀
   - **分块策略**: 按事故案例整条切分（每条案例一个 chunk），不做滑动窗口（文档量小，避免碎片化）
-  - **知识库**: 自建 100+ 条运维事故案例 JSON + 结构化字段
-  - **评估**: 因文档量小，暂不引入 MRR/命中率等量化指标；通过 Demo 脚本人工抽样验证
-- **实现**: pip install chromadb sentence-transformers，自建 100+ 条运维事故案例文档，注意：切换嵌入模型后需重建向量索引
+  - **知识库**: 自建 1073 条运维事故案例 JSON + 结构化字段
+  - **评估**: `debug/eval_rag.py` 抽样评估（10 条人工标注测试集，hybrid 模式），实测 MRR 0.753、NDCG@10 0.603、Recall@5 80%、Recall@10 100%、稳态延迟约 180ms
+- **实现**: pip install chromadb sentence-transformers，自建 1073 条运维事故案例文档，注意：切换嵌入模型后需重建向量索引
 - **触发场景**: 排查类问题 Round 0 由 LLM 派发，作为参考
 
 ### Worker 6：资源拓扑 Agent（Topology Agent）
@@ -382,7 +382,7 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 | Worker 2: Logs | Docker Loki + 灌入模拟日志 | ✅ 真实系统 + 模拟数据 |
 | Worker 3: Trace | Docker Jaeger + 模拟 trace | ⚠️ 真实系统 + 模拟数据 |
 | Worker 4: Change | GitHub API（`GITHUB_MOCK_MODE=true` 默认 Mock，可切真实） | ⚠️ 默认 Mock 数据 |
-| Worker 5: History | ChromaDB + 自建知识库（100+ 案例） | ✅ 100% 真实 |
+| Worker 5: History | ChromaDB + 自建知识库（1000+ 案例） | ✅ 100% 真实 |
 | Worker 6: Topology | 模拟拓扑 JSON | ⚠️ 纯模拟数据 |
 
 ### 模拟数据生成策略
@@ -394,7 +394,7 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 | **Loki (模拟日志)** | Python 脚本在 Loki 启动后通过 HTTP `/loki/api/v1/push` 批量灌入 | 覆盖 5 个微服务的 INFO/WARN/ERROR 日志，包含 OOM 堆栈、DB 超时、Nginx 502 等典型故障模式，时间跨度 7 天 |
 | **Jaeger (模拟 trace)** | 预生成 JSON 格式的 trace 数据，通过 Jaeger HTTP API 批量导入（或使用 `otel-cli` 生成 demo trace） | 3 条正常 trace（p99 < 200ms）+ 2 条故障 trace（payment-service→inventory-service 耗时 4.8s，含完整 span 树），与模拟日志中的故障时间对齐 |
 | **Topology (模拟拓扑)** | 手写 JSON 文件 `topology.json` | 6 个微服务（payment / order / inventory / warehouse / notification / gateway）的依赖关系图，含端口、协议、健康检查端点 |
-| **ChromaDB (知识库)** | Python 脚本从 `data/knowledge_base/` 读取 JSON 文档，embedding 后写入 ChromaDB（collection `ops_history`） | 100+ 条运维事故案例（OOM / CPU 飙升 / 磁盘满 / 网络超时 / DB 死锁 / K8s / 缓存 / 安全等），每条含标题、症状、根因、修复步骤、标签 |
+| **ChromaDB (知识库)** | Python 脚本从 `data/knowledge_base/` 读取 JSON 文档，embedding 后写入 ChromaDB（collection `ops_history`） | 1000+ 条运维事故案例（OOM / CPU 飙升 / 磁盘满 / 网络超时 / DB 死锁 / K8s / 缓存 / 安全等），每条含标题、症状、根因、修复步骤、标签 |
 
 **关联性设计**（关键）：
 - 模拟日志中 inventory-service 的 OOM 时间线与模拟 trace 中 inventory-service 变慢在 **同一时间窗口（02:03-02:08）**
@@ -406,7 +406,7 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 
 | 工程特征 | 具体体现 |
 |---|---|
-| **插件化检索管线** | `RetrievalPipeline` 抽象，Stage 0-4 每个阶段可插拔替换，支持配置驱动切换（纯向量/混合/混合+重排） |
+| **插件化检索管线** | `RetrievalPipeline` 抽象，Stage 0-4 每个阶段可插拔替换，配置驱动切换（纯向量/混合/混合+重排）；主路径为混合（hybrid），精排可切换 |
 | **混合检索** | BM25 稀疏检索 + BGE-M3 稠密检索并行，RRF 融合，互补精确匹配与语义理解 |
 | **重排序** | Cross-Encoder 精排，解决向量检索 top-K 中相关但不够精确的问题 |
 | **渐进式交付** | 两个 PR 独立可验证：PR1 引入 BM25+RRF，PR2 引入 Cross-Encoder + 管线抽象 |
@@ -535,7 +535,7 @@ ops-knowledge-bot/
 │   │   ├── extract.py               # LLM 抽取关键事实 + 更新摘要
 │   │   └── store.py                 # SQLite 会话存储（消息 + 每轮 Worker 摘要）
 │   └── data/
-│       ├── knowledge_base/          # 100+ 条历史案例 JSON（用于 RAG）
+│       ├── knowledge_base/          # 1000+ 条历史案例 JSON（用于 RAG）
 │       ├── topology.json            # 模拟服务拓扑
 │       ├── chroma_db/               # ChromaDB 持久化目录（运行时生成）
 │       ├── checkpoints.db           # LangGraph 检查点（SQLite）
@@ -573,7 +573,7 @@ ops-knowledge-bot/
 
 ### Phase 1: 基础设施 + State Schema
 - [x] Docker Compose 搭建 Prometheus + node-exporter + Loki + Jaeger
-- [x] ChromaDB 搭建 + BGE-M3 嵌入模型配置（替代默认英文模型）+ 知识库文档编写（100+ 条运维案例）
+- [x] ChromaDB 搭建 + BGE-M3 嵌入模型配置（替代默认英文模型）+ 知识库文档编写（1000+ 条运维案例）
 - [x] BM25 倒排索引构建（jieba 分词 + rank_bm25）
 - [x] RRF 融合层实现 + ChromaDB 混合检索集成
 - [x] FastAPI 后端骨架 + LangGraph Supervisor 骨架 + State Schema 定义（`SupervisorState` TypedDict）
@@ -601,7 +601,7 @@ ops-knowledge-bot/
 
 ### Phase 5: 企业级特性 + Demo 打磨
 - [x] 人在回路（`interrupt()` + 审批续跑）—— summary 后插入动作提案/执行节点，批准后模拟执行 + 重查真实观测验证，拒绝则生成替代建议（见 spec 2026-08-14）
-- [ ] 检索质量评估脚本（人工抽样 + MRR/NDCG 记录，为后续迭代留基准）
+- [x] 检索质量评估脚本（人工抽样 + MRR/NDCG 记录，`debug/eval_rag.py` 已落地，基准：MRR 0.753 / NDCG@10 0.603 / Recall@5 80% / Recall@10 100%）
 - [x] 错误降级：LLM 决策失败 / Worker 失败 / 嵌入模型不可用等 fallback 策略
 - [x] 双层记忆：跨会话记忆召回 + 每轮关键事实抽取
 - [x] 会话管理：会话列表 / 详情 / 删除（ChromaDB → SQLite → 检查点 顺序清理）

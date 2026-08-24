@@ -22,7 +22,7 @@ def get_or_create_memory_collection():
         logger.warning("Embedding 模型不可用，跨会话记忆集合无法创建")
         return None
     try:
-        return client.get_collection(settings.MEMORY_COLLECTION, embedding_function=ef)
+        return client.get_collection(settings.MEMORY_COLLECTION, embedding_function=ef) #得到ChromaDB Collection 对象->表
     except Exception:
         return client.create_collection(
             settings.MEMORY_COLLECTION,
