@@ -27,7 +27,7 @@
 
 ```
 用户提问 → FastAPI → LangGraph 图（Supervisor 多 Agent，LLM 驱动的轮次循环，最多 3 轮）
-   Round 循环：Supervisor 决策节点（LLM）→ 并行扇出 Worker → 信号提取 → 回到决策节点
+   Round 循环：Supervisor 决策节点（LLM）→ 并行扇出 Worker → 信号提取（AMP 协议格式化）→ 回到决策节点
                         ├── Worker 1: 指标分析 Agent → Prometheus（Docker 真实数据）
                         ├── Worker 2: 日志分析 Agent → Loki（Docker + 模拟日志）
                         ├── Worker 3: 链路追踪 Agent → Jaeger（Docker + 模拟 trace）
@@ -86,6 +86,10 @@ class SupervisorState(TypedDict):
     anomaly_time_range: Optional[str]          # 异常时间窗口，如 "02:03-02:08"
     fault_service: Optional[str]               # 故障服务名，如 "inventory-service"
     change_time_window: Optional[str]          # 变更时间窗口
+
+    # AMP 消息链 —— 每轮由信号提取节点把 Worker 结果统一格式化为 REPORT/ASK/PROPOSE 消息，
+    # 过双重校验后写回（累积 reducer）；Supervisor 下一轮决策注入未决 ASK/PROPOSE；前端证据链展示
+    protocol_messages: Annotated[list, _add_round_results]
 
     # 轮次循环控制（round 用 max reducer，-1 哨兵表示新查询开始重置为 0）
     round: Annotated[int, _max_round]                    # 当前轮次，最多 3 轮收敛
@@ -174,6 +178,50 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 | 检索结果置信度过低 | 检索出口置信度闸门：最高分低于阈值 → 返回空 + "历史库无高置信匹配"信号，不把低分文档喂给 Agent（稠密/精排两套阈值分开标定） |
 | 重复查询风暴（重试+刷新+多轮叠加） | 工具层请求哈希短缓存（`short_ttl_cache`）：调用入口按"工具名+参数JSON"窗口内去重，只缓存成功结果，防一次查询放大成 3-5 次打向下游 |
 | 全部 Worker 失败 | SUMMARY_PROMPT 要求输出"诊断数据不足，请检查基础设施健康状况"，避免编造答案 |
+| AMP 消息双重校验不通过（幻觉 source/悬空引用/越界分数） | 非法消息静默丢弃 + 日志，不写回 State，不炸链路；原始结果仍在 `round_results` 不丢 |
+| AMP 消息构造失败（LLM 提取 ASK/PROPOSE 异常） | 记 warning 跳过该消息，不影响其他 REPORT 消息与信号字段 |
+| 工具调用失败的结果 | `_is_tool_error_summary` 拦截：降级错误 JSON 不进入 AMP 证据链（汇总节点仍能从 State 原始结果看到数据缺失） |
+
+---
+
+## AMP 协议（Agent Message Protocol）—— Worker 上报统一消息协议
+
+Worker 间信息传递的**信号字段**（`anomaly_time_range` / `fault_service` / `change_time_window`）解决"前面的发现驱动后面的查询"；AMP 解决一个方向性缺口：**Worker 只能"上报结果"，不能"显式求助"或"提出下一步建议"**。
+
+借鉴 Claude Code 主/子 Agent 双层通信：Worker 拿不定主意时显式 `ASK`、有下一步建议时显式 `PROPOSE`，Supervisor 裁决后驱动下一轮。Worker 的发现因此**可校验、可追溯、可互证**。
+
+### 三种消息类型（每种都有真实使用场景，不贪多）
+
+| 类型 | 含义 | payload |
+|---|---|---|
+| `REPORT` | 汇报观察结果（Worker 结果统一格式） | `{summary, evidence}` |
+| `ASK` | 拿不定主意，请求 Supervisor 裁决 | `{question}` |
+| `PROPOSE` | 提出下一步建议，供 Supervisor 裁断 | `{suggestion}` |
+
+### 实现：signal_extract 兼任"协议格式化 + 校验"节点（Worker 侧零改动）
+
+```
+Worker 执行完成（自然语言 analysis，现状不动）
+  ▼
+signal_extract_node（升级）
+  1. 确定性生成 REPORT：每个 Worker 一条，references 关联该 Worker 工具 call_id
+  2. LLM 顺带提取 ASK / PROPOSE
+  3. 双重校验：Schema（Pydantic 字段类型/必填）+ 规则（source 在注册表 / 引用必须存在 / evidence_score ∈ [0,1]）
+  4. 合法消息写回 State.protocol_messages（累积）；非法丢弃 + 记日志，不炸链路
+  ▼
+Supervisor 下一轮决策 prompt 注入未决 ASK/PROPOSE → 直接回答或派更窄的查询补证据
+```
+
+### 关键设计点（面试要点）
+
+- **State 是信封，协议是信纸格式**：State 只负责传输（信封），协议规定消息字段/校验规则/引用关系（信纸格式），两者共存，`round_results` 保留不动。协议管**证据语义**；Supervisor 下发的 instruction 是**编排控制流**，不纳入协议（设计取舍，面试如实讲）。
+- **references 引用一致性是证据互证的基石**：references 可指向前置 msg_id（消息链）或工具 `call_id`。`backend/amp/call_log.py` 用 contextvars 记录每次真实工具调用的 call_id/工具/参数/结果/耗时，实现"AMP 消息 → 引用的工具调用 → 工具原始返回"三级可追溯。
+- **evidence_score 只填真实分数**：优先取工具返回的检索相似度/指标数值，无则不填；绝不填 LLM 自评分（自评无校准 = 伪精确，面试禁讲）。
+- **防幻觉双保险**：消息写回 State 前过双重校验（幻觉 source / 悬空引用 / 越界分数在入口被拦）；工具失败结果不进证据链。
+- **不纳入协议**：Worker→Worker 平级通信（破坏中心化调度）、Supervisor 指令（控制流非证据）、LLM 自评 confidence（伪精确）。
+- **可演示**：前端右侧面板证据链（AgentTrace.vue）实时展示各 Worker 上报的 REPORT/ASK/PROPOSE 消息流。
+
+> **面试要点**：这是从"Worker 只能被动上报"升级到"Worker 能显式求助/提案"的双层通信落点，比纯信号字段更接近 Claude Code 的协商模型。诚实标注：协议由 signal_extract 统一"入口翻译"（非 Worker 原生产出），是保工期、降改动面的权衡。
 
 ---
 
@@ -608,4 +656,4 @@ ops-knowledge-bot/
 - [x] 面试 Demo 脚本准备（按文档中的排查链路完整跑通）
 - [x] 错误处理、边界情况
 
-> **简历亮点**: RAG 模块从纯向量检索升级为 BM25+向量混合检索+Cross-Encoder 重排序的插件化管线；编排从静态路由表演进为 LLM 决策驱动的轮次循环，展示对 Supervisor 模式和检索工程的深入理解。
+> **简历亮点**: RAG 模块从纯向量检索升级为 BM25+向量混合检索+Cross-Encoder 重排序的插件化管线；编排从静态路由表演进为 LLM 决策驱动的轮次循环；新增 AMP 协议统一 Worker 上报为 REPORT/ASK/PROPOSE 结构化消息（含引用关系与工具真实证据分数），实现多 Agent 证据互证与链路追踪，消息写回 State 前经 Schema + 规则双重校验防 LLM 幻觉污染排查链。展示对 Supervisor 模式、检索工程与消息协议的深入理解。
