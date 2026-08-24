@@ -19,6 +19,12 @@ class Settings:
     DEEPSEEK_MODEL: str = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
     DEEPSEEK_BASE_URL: str = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
 
+    # 兜底改写快模型（Qwen turbo 档）：便宜 + 快，用于口语化 query 改写。
+    # 未配置 QWEN_API_KEY 时 rewrite_llm 退回主模型，软兜底功能仍可用。
+    QWEN_API_KEY: str = os.getenv("QWEN_API_KEY", "")
+    QWEN_MODEL: str = os.getenv("QWEN_MODEL", "qwen-turbo")
+    QWEN_BASE_URL: str = os.getenv("QWEN_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+
     @property
     def llm_api_key(self) -> str:
         return self.DEEPSEEK_API_KEY if self.LLM_PROVIDER == "deepseek" else self.OPENAI_API_KEY

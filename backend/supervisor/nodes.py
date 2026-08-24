@@ -374,8 +374,13 @@ DEFAULT_ROUND0_WORKERS = [
 ]
 
 
-def _fallback_decision(user_query: str, current_round: int, reason: str) -> SupervisorDecision:
-    """规则兜底决策：运维类问题 Round 0 派发默认 Worker，其余走汇总。"""
+async def _fallback_decision(user_query: str, current_round: int, reason: str) -> SupervisorDecision:
+    """规则兜底决策：运维类问题 Round 0 派发默认 Worker，其余走汇总。
+
+    软兜底：Round 0 关键词未命中时（可能是纯口语化运维问题，如"这系统又抽风了"），
+    用 Qwen 快模型改写后重判——改写后命中关键词则按运维问题派发；
+    改写失败/改写后仍未命中则保持原判断（summarize），不阻塞、不引入行为变化。
+    """
     q = (user_query or "").lower()
     is_ops = any(kw in q for kw in OPS_QUERY_KEYWORDS)
     if current_round == 0 and is_ops:
@@ -384,11 +389,43 @@ def _fallback_decision(user_query: str, current_round: int, reason: str) -> Supe
             workers=DEFAULT_ROUND0_WORKERS,
             reasoning=f"规则兜底：{reason}，按运维问题派发默认 Worker",
         )
+    # 软兜底：Round 0 关键词未命中 → 快模型改写口语 → 重判关键词（命中才派发）
+    if current_round == 0:
+        rewritten = await _rewrite_query_for_fallback(user_query or "")
+        if rewritten and any(kw in rewritten.lower() for kw in OPS_QUERY_KEYWORDS):
+            logger.info("改写软兜底命中: %r → %r", (user_query or "")[:60], rewritten[:100])
+            return SupervisorDecision(
+                next_action="call_workers",
+                workers=DEFAULT_ROUND0_WORKERS,
+                reasoning=f"规则+改写软兜底：{reason}，口语化问题改写后按运维问题派发",
+            )
     return SupervisorDecision(
         next_action="summarize",
         workers=[],
         reasoning=f"规则兜底：{reason}",
     )
+
+
+async def _rewrite_query_for_fallback(query: str) -> str:
+    """用 Qwen 快模型把口语化运维问题改写为规范表述，供关键词重判。
+
+    任何异常/超时返回原 query —— 重判结果与原判断一致（关键词未命中仍走 summarize），
+    绝不因改写引入行为变化或崩溃（改写是增强不是替换）。
+    """
+    try:
+        from backend.factory import rewrite_llm
+        from backend.prompts import FALLBACK_REWRITE_PROMPT
+        from langchain_core.messages import SystemMessage, HumanMessage
+
+        response = await rewrite_llm.ainvoke([
+            SystemMessage(content=FALLBACK_REWRITE_PROMPT),
+            HumanMessage(content=query),
+        ])
+        rewritten = (response.content or "").strip()
+        return rewritten if rewritten else query
+    except Exception as e:
+        logger.warning("改写软兜底失败（保持原判断）: %s", e)
+        return query
 
 async def supervisor_router_node(state: SupervisorState) -> dict:
     """Supervisor 决策节点 —— LLM 决定下一轮调哪些 Worker 或进入汇总。
@@ -459,7 +496,7 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
     # LLM 完全失败 → 规则兜底
     if decision is None:
         logger.error("Supervisor LLM 决策 3 次尝试全部失败(%s)，使用规则兜底", last_error)
-        decision = _fallback_decision(user_query, current_round, f"LLM 决策失败 ({last_error})")
+        decision = await _fallback_decision(user_query, current_round, f"LLM 决策失败 ({last_error})")
 
     # Round 0 守卫：本轮尚未派发任何 Worker 就要 summarize，且问题明显是运维类 → 规则兜底派发
     elif (
@@ -468,7 +505,7 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
         and any(kw in (user_query or "").lower() for kw in OPS_QUERY_KEYWORDS)
     ):
         logger.warning("本轮无任何 Worker 即 summarize，按规则兜底派发默认 Worker")
-        decision = _fallback_decision(user_query, current_round, "LLM 在本轮无 Worker 数据时误判为汇总")
+        decision = await _fallback_decision(user_query, current_round, "LLM 在本轮无 Worker 数据时误判为汇总")
 
     logger.info(
         "Round %d 决策: %s, workers=%s",

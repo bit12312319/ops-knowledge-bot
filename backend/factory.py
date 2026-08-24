@@ -38,6 +38,15 @@ decision_llm = ChatOpenAI(         # Supervisor ReAct 决策（deepseek-chat，�
     temperature=0,
 )
 
+rewrite_llm = ChatOpenAI(          # 兜底改写快模型（Qwen turbo 档，便宜+快）
+    # 任务简单（口语→规范），不需要大模型推理能力；未配 Qwen key 时退回主模型保证可用
+    model=settings.QWEN_MODEL if settings.QWEN_API_KEY else settings.llm_model,
+    api_key=settings.QWEN_API_KEY or settings.llm_api_key,
+    base_url=settings.QWEN_BASE_URL if settings.QWEN_API_KEY else settings.llm_base_url,
+    temperature=0,
+    max_tokens=200,
+)
+
 
 async def execute_tool_calls(llm, tools: list, messages: list) -> str:
     """通用 Function Calling 执行器：绑定工具 → LLM 调用 → 执行工具 → 循环直到 LLM 不再请求工具调用
