@@ -52,10 +52,3 @@ class BGEReranker(BaseReranker):
             scored.append(item)
         scored.sort(key=lambda x: x["score"], reverse=True)
         return scored[:top_k]
-
-    @staticmethod
-    def rerank_disabled(
-        query: str, candidates: List[Dict], top_k: int = 5
-    ) -> List[Dict]:
-        """禁用重排序，直接返回截断结果"""
-        return candidates[:top_k]

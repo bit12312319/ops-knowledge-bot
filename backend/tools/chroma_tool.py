@@ -96,7 +96,8 @@ def _get_retrieval_pipeline(collection):
                 from backend.rag.reranker import BGEReranker
                 reranker = BGEReranker()
                 logger.info("Reranker enabled: BGE-reranker-v2-m3")
-            except ImportError:
+            except Exception:
+                # 精排不可用 → 降级到混合（主路径），检索链路不中断
                 logger.warning("Reranker not available, falling back to hybrid")
                 config.mode = RetrievalMode.HYBRID
 
@@ -110,16 +111,6 @@ def _get_retrieval_pipeline(collection):
 
     except ImportError:
         return None
-
-
-def _get_title_for_id(collection, doc_id: str) -> str:
-    try:
-        result = collection.get(ids=[doc_id])
-        if result["metadatas"]:
-            return result["metadatas"][0].get("title", "")
-    except Exception:
-        pass
-    return ""
 
 
 def _get_meta_for_id(collection, doc_id: str, key: str) -> str:
@@ -155,7 +146,7 @@ def search_history_cases(query: str, n_results: int = 5) -> list[dict]:
             for r in results:
                 cases.append({
                     "id": r["id"],
-                    "title": _get_title_for_id(collection, r["id"]),
+                    "title": _get_meta_for_id(collection, r["id"], "title"),
                     "severity": _get_meta_for_id(collection, r["id"], "severity"),
                     "date": _get_meta_for_id(collection, r["id"], "date"),
                     "content": r["content"],

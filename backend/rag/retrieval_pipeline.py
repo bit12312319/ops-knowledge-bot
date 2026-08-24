@@ -18,9 +18,9 @@ logger = logging.getLogger(__name__)
 
 class RetrievalMode(str, Enum):
     """检索模式"""
-    VECTOR = "vector"          # 仅向量
-    HYBRID = "hybrid"          # BM25 + 向量
-    HYBRID_RERANK = "hybrid_rerank"  # 混合 + Cross-Encoder 精排
+    VECTOR = "vector"          # 仅向量（精排不可用时的降级兜底）
+    HYBRID = "hybrid"          # BM25 + 向量（主路径，实测 200 条：Recall@10 88% / 188ms）
+    HYBRID_RERANK = "hybrid_rerank"  # 混合 + Cross-Encoder 精排（可切换，知识库案例量增或换 GPU 时考虑）
 
 
 @dataclass
@@ -29,11 +29,11 @@ class RetrievalConfig:
     mode: RetrievalMode = RetrievalMode.HYBRID
     top_k: int = 5
     oversampling_factor: int = 3      # 过采样倍数：实际召回数 = top_k * oversampling_factor
-    rrf_k: int = 60                   # RRF 公式中的 k
+    rrf_k: int = 20                   # RRF 公式中的 k
     # 检索置信度闸门：最高分低于阈值 → 判定无高置信匹配，返回空（不喂低质量文档给 Agent）。
     # 稠密分数(1-dist)与精排分数是两个分布，必须分别用各自阈值（面试回答的核心区分）。
     # 默认 None 表示闸门关闭；应用层（chroma_tool）从 settings 注入 0.5 / 0.2。
-    dense_confidence_threshold: Optional[float] = None   # 向量/混合模式：稠密相似度阈值
+    dense_confidence_threshold: Optional[float] = None   # 纯向量兜底模式：稠密相似度阈值
     rerank_confidence_threshold: Optional[float] = None  # 精排模式：精排分数阈值
 
     @classmethod
@@ -107,7 +107,14 @@ class RetrievalPipeline:
         self.config = config or RetrievalConfig()
 
     def search(self, query: str, top_k: Optional[int] = None) -> List[Dict]:
-        """执行检索（末尾过置信度闸门，低置信返回空）"""
+        """执行检索（末尾过置信度闸门，低置信返回空）。
+
+        主路径是混合（HYBRID）：BM25 + 向量召回 → RRF 融合 → 稠密分数闸门。
+        精排（HYBRID_RERANK）是可选项：额外对 RRF 候选做 Cross-Encoder 重排。
+        实测依据：200 条测试集上精排准确率未提升（Recall@10 持平 88%）、延迟暴增 30 倍（188ms → 6s），
+        故默认 hybrid；精排保留供案例量增长或换 GPU 后切换。
+        VECTOR 是精排不可用时的兜底（仅稠密检索）。
+        """
         k = top_k if top_k is not None else self.config.top_k
         mode = self.config.mode
 
@@ -127,7 +134,7 @@ class RetrievalPipeline:
             k=self.config.rrf_k, top_k=k,
         )
 
-        # 可选：Cross-Encoder 精排
+        # 可选：Cross-Encoder 精排（配置为 HYBRID_RERANK 且 reranker 可用时）
         if mode == RetrievalMode.HYBRID_RERANK and self._reranker is not None:
             fused = self._reranker.rerank(query, fused, top_k=k)
             return self._apply_confidence_gate(fused, use_rerank_score=True)

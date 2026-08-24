@@ -17,18 +17,18 @@ class TestReciprocalRankFusion:
             {"id": "b", "score": 0.95, "content": "doc b"},
             {"id": "c", "score": 0.90, "content": "doc c"},
         ]
-        results = reciprocal_rank_fusion(sparse, dense, k=60, top_k=5)
+        results = reciprocal_rank_fusion(sparse, dense, k=20, top_k=5)
         assert len(results) <= 3
         ids = [r["id"] for r in results]
         assert ids[0] == "b" or ids[1] == "b"
 
     def test_rrf_empty_inputs(self):
-        results = reciprocal_rank_fusion([], [], k=60, top_k=5)
+        results = reciprocal_rank_fusion([], [], k=20, top_k=5)
         assert results == []
 
     def test_rrf_single_list(self):
         sparse = [{"id": "a", "score": 3.0, "content": "doc a"}]
-        results = reciprocal_rank_fusion(sparse, [], k=60, top_k=5)
+        results = reciprocal_rank_fusion(sparse, [], k=20, top_k=5)
         assert len(results) == 1
         assert results[0]["id"] == "a"
 
@@ -36,13 +36,13 @@ class TestReciprocalRankFusion:
         """RRF 融合结果携带稠密相似度（置信度闸门的数据来源）。"""
         sparse = [{"id": "a", "score": 3.0, "content": "doc a"}]
         dense = [{"id": "a", "score": 0.75, "content": "doc a"}]
-        results = reciprocal_rank_fusion(sparse, dense, k=60, top_k=5)
+        results = reciprocal_rank_fusion(sparse, dense, k=20, top_k=5)
         assert results[0]["dense_score"] == 0.75
 
     def test_rrf_sparse_only_has_no_dense_score(self):
         """纯稀疏命中的文档无稠密分数（dense_score=None），闸门对此保守放行。"""
         sparse = [{"id": "a", "score": 3.0, "content": "doc a"}]
-        results = reciprocal_rank_fusion(sparse, [], k=60, top_k=5)
+        results = reciprocal_rank_fusion(sparse, [], k=20, top_k=5)
         assert results[0]["dense_score"] is None
 
 
@@ -52,7 +52,7 @@ class TestRetrievalConfig:
         assert cfg.mode == RetrievalMode.HYBRID
         assert cfg.top_k == 5
         assert cfg.oversampling_factor == 3
-        assert cfg.rrf_k == 60
+        assert cfg.rrf_k == 20
 
     def test_from_string(self):
         cfg = RetrievalConfig.from_mode("vector")
@@ -193,7 +193,7 @@ class TestConfidenceGate:
         assert pipeline.search("query") == []
 
     def test_gate_dense_score_missing_passes(self):
-        """稠密分数缺失（纯 BM25 命中）→ 保守放行，不误杀。"""
+        """hybrid 模式：稠密分数缺失（纯 BM25 命中）→ 保守放行，不误杀。"""
         config = RetrievalConfig(
             mode=RetrievalMode.HYBRID, top_k=3, dense_confidence_threshold=0.9,
         )

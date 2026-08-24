@@ -64,8 +64,3 @@ class TestBGEReranker:
     def test_rerank_empty_candidates(self, reranker):
         results = reranker.rerank("query", [], top_k=3)
         assert results == []
-
-    def test_reranker_disabled_mode(self, candidates):
-        results = BGEReranker.rerank_disabled("query", candidates, top_k=2)
-        assert len(results) == 2
-        assert results[0]["id"] == candidates[0]["id"]
