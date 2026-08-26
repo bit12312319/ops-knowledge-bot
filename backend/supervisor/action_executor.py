@@ -1,71 +1,66 @@
-"""HITL 模拟执行器 —— 模拟部署状态 + 回滚/重启执行 + 恢复验证 + 拒绝替代建议。
+"""HITL 动作辅助 —— 提案校验 + 高危工具调用 + 恢复验证 + 拒绝替代建议。
 
-边界（诚实标注）：
-- 只改 backend/data/deployment_state.json（模拟部署环境），绝不触碰真实 Docker/系统。
-- 验证重查真实观测数据（Loki），结果如实呈现，禁止编造"已恢复"。
+- validate_action_params: 提案参数确定性校验（防 LLM 缺参幻觉）
+- call_dangerous_tool: 批准/自动执行后调用注册表里的高危写工具（走统一工具链，call_log 留痕）
+- verify_recovery: 执行后重查真实观测数据（只读工具，绝不经手写工具）
+- generate_alternative: 拒绝路径，带拒绝原因让 LLM 生成替代建议
 """
 
+import asyncio
 import json
 import logging
-import threading
-from datetime import datetime, timezone
 
-from backend.config import settings
 from backend.prompts import ACTION_REJECT_PROMPT
+from backend.tools.deployment_tool import ACTION_RISK, load_deployment_state
 
 logger = logging.getLogger(__name__)
 
-_state_lock = threading.Lock()
+
+def validate_action_params(action: dict) -> bool:
+    """校验提案动作参数是否齐全：action_type 合法 + 必填参数在。
+
+    返回 False 的提案视为无效（不弹审批、不执行）。风险分级见 ACTION_RISK。
+    """
+    action_type = action.get("action_type", "")
+    target = action.get("target_service", "")
+    if action_type not in ACTION_RISK or not target:
+        return False
+    if action_type == "scale_service":
+        return isinstance(action.get("replicas"), int) and action.get("replicas") >= 1
+    if action_type == "rollback_service":
+        return bool(action.get("commit_id"))
+    return True
 
 
-def load_deployment_state() -> dict:
-    """读取模拟部署状态 JSON；不存在或解析失败返回空 dict（如实降级）。"""
-    try:
-        with open(settings.DEPLOYMENT_STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return {}
-    except (json.JSONDecodeError, OSError) as e:
-        logger.error("读取部署状态失败: %s", e)
-        return {}
-
-
-def save_deployment_state(state: dict) -> None:
-    """写回模拟部署状态 JSON（线程锁防并发写坏）。"""
-    with _state_lock:
-        with open(settings.DEPLOYMENT_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
+async def call_dangerous_tool(action: dict) -> str:
+    """调用注册表里的高危写工具，返回 BaseTool._run 序列化后的文本（含 call_log 留痕）。"""
+    from backend.tools.registry import registry
+    tool = registry.get(action["action_type"])
+    if action["action_type"] == "scale_service":
+        return await tool(service=action["target_service"], replicas=action["replicas"])
+    if action["action_type"] == "rollback_service":
+        return await tool(service=action["target_service"], commit_id=action["commit_id"])
+    return await tool(service=action["target_service"])
 
 
 def execute_action(action: dict) -> str:
-    """执行模拟动作（同步，文件 IO），返回可读结果文本。
+    """兼容垫片：执行逻辑已迁入注册表危险工具，供 nodes.action_execute_node 过渡期使用。
 
-    rollback: current_commit ← previous_commit，status ← healthy
-    restart:  刷新 deployed_at，status ← healthy
+    nodes 目前仍是 `asyncio.to_thread(execute_action, action)` 同步调用，
+    在 Task 7 迁移 nodes 到 validate/call_dangerous_tool 后删除本函数。
+    此处仅做同步桥接，保证动作真实经注册表工具链执行（部署状态写盘/调用留痕一致）。
     """
-    service = action.get("target_service", "")
-    action_type = action.get("action_type", "")
-    state = load_deployment_state()
-    svc = state.get(service)
-    if svc is None:
-        return f"[执行失败] 部署状态中不存在服务 {service}，无法执行。"
-    if action_type == "rollback":
-        old = svc.get("current_commit")
-        target = svc.get("previous_commit")
-        svc["current_commit"] = target
-        svc["status"] = "healthy"
-        save_deployment_state(state)
-        return f"[模拟执行] 已对 {service} 执行回滚：{old} → {target}，状态 {svc.get('status')}。"
-    if action_type == "restart":
-        svc["deployed_at"] = datetime.now(timezone.utc).isoformat()
-        svc["status"] = "healthy"
-        save_deployment_state(state)
-        return f"[模拟执行] 已对 {service} 执行重启，部署时间刷新，状态 {svc.get('status')}。"
-    return f"[执行失败] 未知动作类型 {action_type}。"
+    try:
+        return asyncio.run(call_dangerous_tool(action))
+    except KeyError:
+        return f"[执行失败] 未知动作类型 {action.get('action_type')}。"
 
 
 async def verify_recovery(action: dict) -> str:
-    """执行后验证：读回部署状态 + 重查真实观测数据，如实呈现。"""
+    """执行后验证：读回部署状态 + 重查真实观测数据，如实呈现。
+
+    只依赖只读查询（loki_tool.query_error_logs），绝不调用任何 dangerous 工具。
+    """
     service = action.get("target_service", "")
     state = load_deployment_state()
     svc = state.get(service, {})
@@ -85,12 +80,7 @@ async def verify_recovery(action: dict) -> str:
 
 
 def _count_loki_entries(result: dict) -> int:
-    """统计 Loki query_range 响应中匹配的日志条目数。
-
-    真实工具 query_error_logs 返回的是 Loki 原生响应
-    {"data": {"result": [{"stream": ..., "values": [[ts, line], ...]}, ...]}}，
-    故逐 stream 累加 values 长度；缺失/畸形结构一律按 0 处理，不抛异常。
-    """
+    """统计 Loki query_range 响应中匹配的日志条目数。"""
     if not isinstance(result, dict):
         return 0
     data = result.get("data")

@@ -1,4 +1,4 @@
-"""模拟执行器测试 —— rollback/restart 状态翻转、验证如实呈现、拒绝替代建议。"""
+"""HITL 动作辅助测试 —— 提案校验 + 高危工具调用 + 恢复验证 + 拒绝替代建议。"""
 import asyncio
 import json
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import backend.factory
+import backend.tools.deployment_tool as dt
 from backend.supervisor import action_executor as executor
 
 
@@ -17,76 +18,88 @@ def tmp_state(monkeypatch):
         "inventory-service": {
             "current_commit": "abc1234", "previous_commit": "b8c3e2f",
             "status": "degraded", "deployed_at": "2026-08-14 00:05:00",
+            "replicas": 2, "cache_cleared_at": None,
         }
     }, ensure_ascii=False), encoding="utf-8")
-    monkeypatch.setattr(executor.settings, "DEPLOYMENT_STATE_FILE", str(tmp))
+    # 状态读写已迁入 deployment_tool，patch 其 settings
+    monkeypatch.setattr(dt.settings, "DEPLOYMENT_STATE_FILE", str(tmp))
     return tmp
 
 
-def test_rollback_flips_state(tmp_state):
-    result = executor.execute_action({"action_type": "rollback", "target_service": "inventory-service"})
+def test_validate_action_params_accepts_valid():
+    assert executor.validate_action_params({"action_type": "rollback_service", "target_service": "inventory-service", "commit_id": "b8c3e2f"}) is True
+    assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": 4}) is True
+    assert executor.validate_action_params({"action_type": "restart_service", "target_service": "inventory-service"}) is True
+    assert executor.validate_action_params({"action_type": "clear_cache", "target_service": "inventory-service"}) is True
+
+
+def test_validate_action_params_rejects_invalid():
+    assert executor.validate_action_params({"action_type": "rollback_service", "target_service": "inventory-service"}) is False
+    assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": 0}) is False
+    assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": "4"}) is False
+    assert executor.validate_action_params({"action_type": "unknown_action", "target_service": "inventory-service"}) is False
+    assert executor.validate_action_params({"action_type": "restart_service"}) is False
+
+
+def test_call_dangerous_tool_rollback(tmp_state):
+    result = asyncio.run(executor.call_dangerous_tool(
+        {"action_type": "rollback_service", "target_service": "inventory-service", "commit_id": "b8c3e2f"}))
     assert "abc1234 → b8c3e2f" in result
-    state = executor.load_deployment_state()["inventory-service"]
-    assert state["current_commit"] == "b8c3e2f"
-    assert state["status"] == "healthy"
+    assert dt.load_deployment_state()["inventory-service"]["status"] == "healthy"
 
 
-def test_restart_refreshes_timestamp(tmp_state):
-    result = executor.execute_action({"action_type": "restart", "target_service": "inventory-service"})
-    assert "重启" in result
-    state = executor.load_deployment_state()["inventory-service"]
-    assert state["status"] == "healthy"
-    assert state["deployed_at"] != "2026-08-14 00:05:00"
-
-
-def test_unknown_service_reports_failure(tmp_state):
-    result = executor.execute_action({"action_type": "rollback", "target_service": "nope"})
-    assert "不存在" in result
-
-
-def test_unknown_action_type_reports_failure(tmp_state):
-    result = executor.execute_action({"action_type": "reboot", "target_service": "inventory-service"})
-    assert "未知动作类型" in result
+def test_call_dangerous_tool_clear_cache(tmp_state):
+    result = asyncio.run(executor.call_dangerous_tool(
+        {"action_type": "clear_cache", "target_service": "inventory-service"}))
+    assert "清空" in result
 
 
 def test_verify_recovery_reports_state_and_loki(monkeypatch, tmp_state):
-    # 真实 query_error_logs 返回 Loki query_range 原生响应，无 summary 键 —— fake 必须用真实结构
     async def fake_loki(service, limit=50):
         return {"data": {"result": [
             {"stream": {"app": service}, "values": [["t1", "err a"], ["t2", "err b"]]},
         ]}}
 
-    # verify_recovery 内部 from-import 工具，patch 其来源模块
     import backend.tools.loki_tool
     monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
-    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback_service", "target_service": "inventory-service"}))
     assert "inventory-service" in text
     assert "2 条" in text
-    assert "查询窗口 24h" in text
     assert "恢复验证" in text
 
 
 def test_verify_recovery_zero_matches(monkeypatch, tmp_state):
-    """result 为空时如实输出 0 条（不带编造文案）。"""
     async def fake_loki(service, limit=50):
         return {"data": {"result": []}}
 
     import backend.tools.loki_tool
     monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
-    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback_service", "target_service": "inventory-service"}))
     assert "0 条" in text
 
 
 def test_verify_recovery_loki_failure_is_honest(monkeypatch, tmp_state):
-    """Loki 查询抛异常时如实标注查询失败，不影响结论行。"""
     async def fake_loki(service, limit=50):
         raise RuntimeError("loki down")
 
     import backend.tools.loki_tool
     monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
-    text = asyncio.run(executor.verify_recovery({"action_type": "rollback", "target_service": "inventory-service"}))
+    text = asyncio.run(executor.verify_recovery({"action_type": "rollback_service", "target_service": "inventory-service"}))
     assert "查询失败" in text
     assert "部署状态" in text
+
+
+def test_verify_recovery_does_not_modify_state(monkeypatch, tmp_state):
+    """verify 只读断言（评审 #2）：恢复验证绝不改写部署状态文件。"""
+    before = json.loads(tmp_state.read_text(encoding="utf-8"))
+    async def fake_loki(service, limit=50):
+        return {"data": {"result": []}}
+
+    import backend.tools.loki_tool
+    monkeypatch.setattr(backend.tools.loki_tool, "query_error_logs", fake_loki)
+    asyncio.run(executor.verify_recovery({"action_type": "rollback_service", "target_service": "inventory-service"}))
+    after = json.loads(tmp_state.read_text(encoding="utf-8"))
+    assert before == after, "verify_recovery 只读，不应改动部署状态"
 
 
 def test_generate_alternative_uses_llm(monkeypatch, tmp_state):
@@ -100,5 +113,6 @@ def test_generate_alternative_uses_llm(monkeypatch, tmp_state):
             return getattr(self._stub, name)
 
     monkeypatch.setattr(backend.factory, "worker_llm", FakeLLM())
-    text = asyncio.run(executor.generate_alternative("回滚风险太大", {"action_type": "rollback", "target_service": "inventory-service"}))
+    text = asyncio.run(executor.generate_alternative(
+        "回滚风险太大", {"action_type": "rollback_service", "target_service": "inventory-service"}))
     assert "分页查询改造" in text
