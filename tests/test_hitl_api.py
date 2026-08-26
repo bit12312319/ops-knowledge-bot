@@ -21,7 +21,7 @@ class _FakeGraph:
     async def aget_state(self, config):
         class _Task:
             class _I:
-                value = {"action": {"action_type": "rollback", "target_service": "inventory-service"}, "question": "是否批准"}
+                value = {"action": {"action_type": "rollback_service", "target_service": "inventory-service"}, "question": "是否批准"}
             interrupts = [_I()]
         class _Snap:
             tasks = [_Task()]
