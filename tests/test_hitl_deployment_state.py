@@ -28,3 +28,10 @@ def test_payment_service_commits_match_mock():
     assert svc["current_commit"] == "a7f3b2c"
     assert svc["previous_commit"] == "9e4d1a8"
     assert svc["status"] == "healthy"
+
+
+def test_services_have_replicas_and_cache_fields():
+    state = _load()
+    for svc in ["inventory-service", "payment-service"]:
+        assert "replicas" in state[svc], f"{svc} 缺 replicas 字段"
+        assert "cache_cleared_at" in state[svc], f"{svc} 缺 cache_cleared_at 字段"
