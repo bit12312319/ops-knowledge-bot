@@ -66,6 +66,7 @@ class BaseTool(ABC):
     name: str
     description: str
     tool_type: str = "http"
+    dangerous: bool = False
     input_schema: Optional[Type[BaseModel]] = None
 
     def __init__(self, config: Optional[ToolConfig] = None) -> None:
@@ -108,10 +109,11 @@ class BaseTool(ABC):
         # 请求哈希短缓存：工具名 + 参数JSON(排序) 做 key，窗口内相同查询直接回缓存。
         # 缓存命中不算新调用（重复查询），不生成 call_id、不记 call_log。
         cache_key = f"{self.name}:{json.dumps(kwargs, sort_keys=True, default=str)}"
-        cached = _tool_cache.get(cache_key)
-        if cached is not None:
-            logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
-            return cached
+        if not self.dangerous:
+            cached = _tool_cache.get(cache_key)
+            if cached is not None:
+                logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
+                return cached
 
         # call_id 全链路：每次真实工具调用分配唯一 ID，记录到会话级 call_log，
         # signal_extract 生成 AMP 消息时写入 references，实现工具层 → 证据层可追溯。
@@ -132,7 +134,8 @@ class BaseTool(ABC):
                     timeout=self.config.timeout,
                 )
                 result_str = self._serialize_result(result)
-                _tool_cache.set(cache_key, result_str)  # 只缓存成功结果
+                if not self.dangerous:
+                    _tool_cache.set(cache_key, result_str)  # 只缓存成功结果（写工具不缓存）
                 call_log.record(
                     call_id, self.name, args_preview, result_str,
                     time.monotonic() - t_start, "success", worker, round_no,
@@ -254,7 +257,8 @@ class BaseTool(ABC):
 # ---------------------------------------------------------------------------
 
 def tool_action(
-    *, name: str, description: str, tool_type: str = "http", config: Optional[ToolConfig] = None
+    *, name: str, description: str, tool_type: str = "http", config: Optional[ToolConfig] = None,
+    dangerous: bool = False,
 ) -> Callable:
     """装饰器：将 async 函数转为可调用的 BaseTool 实例
 
@@ -278,6 +282,7 @@ def tool_action(
             "name": name,
             "description": description,
             "tool_type": tool_type,
+            "dangerous": dangerous,
             "execute": _execute,
         })
         return tool_cls(config=config)

@@ -66,3 +66,37 @@ def test_search_history_cases_returns_no_high_confidence_signal(monkeypatch):
     result = ct.search_history_cases("某个与知识库无关的问题")
     assert len(result) == 1
     assert result[0].get("no_high_confidence") is True
+
+
+def test_dangerous_tool_bypasses_short_cache():
+    """写工具必须旁路短缓存：窗口内重复调用不会命中第一次的陈旧结果。"""
+    import asyncio
+    from backend.tools.base import tool_action
+
+    calls = {"n": 0}
+
+    @tool_action(name="test_dangerous_write", dangerous=True, description="测试写工具")
+    async def _dangerous(service: str):
+        calls["n"] += 1
+        return f"[执行] {service} 第 {calls['n']} 次"
+
+    r1 = asyncio.run(_dangerous(service="svc"))
+    r2 = asyncio.run(_dangerous(service="svc"))
+    assert calls["n"] == 2, f"写工具不应命中缓存，实际执行次数 {calls['n']}"
+
+
+def test_read_tool_still_caches_within_ttl():
+    """对照：只读工具窗口内重复调用命中缓存（防把缓存逻辑改坏）。"""
+    import asyncio
+    from backend.tools.base import tool_action
+
+    calls = {"n": 0}
+
+    @tool_action(name="test_read_cached", dangerous=False, description="测试只读工具")
+    async def _read(service: str):
+        calls["n"] += 1
+        return f"[查询] {service} 第 {calls['n']} 次"
+
+    r1 = asyncio.run(_read(service="svc"))
+    r2 = asyncio.run(_read(service="svc"))
+    assert calls["n"] == 1, f"只读工具应命中缓存，实际执行次数 {calls['n']}"
