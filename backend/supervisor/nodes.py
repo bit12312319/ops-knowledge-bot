@@ -18,9 +18,10 @@ from backend.supervisor.models import (
     ActionProposal,
 )
 from backend.supervisor.service_registry import normalize_service_name, is_valid_time_range
-# 模块级导入便于测试 monkeypatch（TestTask 6 直接替换这三个函数验证批准/拒绝路径）
+# 模块级导入便于测试 monkeypatch（批准/拒绝/自动执行路径直接替换这些函数）
+from backend.tools.deployment_tool import ACTION_RISK
 from backend.supervisor.action_executor import (
-    execute_action, verify_recovery, generate_alternative,
+    validate_action_params, call_dangerous_tool, verify_recovery, generate_alternative,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,7 +274,15 @@ async def action_propose_node(state: SupervisorState) -> dict:
     if proposal is None or not getattr(proposal, "has_action", False):
         return {"proposed_action": None}
     action = getattr(proposal, "action", None)
-    return {"proposed_action": action.model_dump() if action else None}
+    if action is None:
+        return {"proposed_action": None}
+    d = action.model_dump()
+    # 确定性校验：action_type 合法 + 必填参数齐全，否则视为无动作（防 LLM 幻觉/缺参）
+    if d["action_type"] not in ACTION_RISK or not validate_action_params(d):
+        logger.warning("动作提案无效，视为无动作: %s", d)
+        return {"proposed_action": None}
+    d["risk_level"] = ACTION_RISK[d["action_type"]]  # 风险确定性覆盖，不靠 LLM
+    return {"proposed_action": d}
 
 
 # ============================================================================
@@ -281,30 +290,36 @@ async def action_propose_node(state: SupervisorState) -> dict:
 # ============================================================================
 
 async def action_execute_node(state: SupervisorState) -> dict:
-    """冻结等待人工审批；续跑后批准 → 模拟执行 + 真实验证，拒绝 → 生成替代建议。"""
+    """按 risk 分流执行：low 自动执行；medium/high 冻结等人批；批准/拒绝后执行或重规划。"""
     action = state.get("proposed_action") or {}
     service = action.get("target_service", "?")
     action_type = action.get("action_type", "?")
+    risk = ACTION_RISK.get(action_type, "high")  # 已过校验，未知类型不可能到这里；默认 high 保险
+
+    if risk == "low":
+        # 低风险自动执行：不 interrupt，直接调工具 + 验证（execution_mode=auto）
+        result = await call_dangerous_tool(action)
+        verification = await verify_recovery(action)
+        text = f"[自动执行（低风险）] {result}\n\n{verification}"
+        return {"action_result": text, "messages": [AIMessage(content=text)], "execution_mode": "auto"}
+
     decision = interrupt({
         "action": action,
-        "question": f"是否批准对 {service} 执行{action_type}？",
+        "question": f"是否批准对 {service} 执行{action_type}？（风险等级：{risk}）",
     })
 
     # decision = Command(resume=...) 传入的载荷，形如 {"decision": "approve"|"reject", "comment": "..."}
     if isinstance(decision, dict) and decision.get("decision") == "approve":
-        result = await asyncio.to_thread(execute_action, action)
+        result = await call_dangerous_tool(action)
         verification = await verify_recovery(action)
         text = result + "\n\n" + verification
+        return {"action_result": text, "messages": [AIMessage(content=text)], "execution_mode": "approved"}
     else:
         # 拒绝 或 载荷非法（非 dict/缺 decision）→ 一律走拒绝路径，原因如实记录
         reason = decision.get("comment", "") if isinstance(decision, dict) else "审批载荷异常"
         alternative = await generate_alternative(reason, action, state.get("final_answer", ""))
         text = f"操作已拒绝（原因：{reason or '未说明'}）。\n\n替代建议：{alternative}"
-
-    return {
-        "action_result": text,
-        "messages": [AIMessage(content=text)],
-    }
+        return {"action_result": text, "messages": [AIMessage(content=text)]}
 
 
 def route_after_action_propose(state: SupervisorState) -> str:

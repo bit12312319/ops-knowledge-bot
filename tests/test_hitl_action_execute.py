@@ -12,13 +12,13 @@ from backend.supervisor import action_execute_node
 
 
 def _patch_executor(monkeypatch):
-    def fake_execute(action):  # 生产 execute_action 为同步（节点经 to_thread 调用）
+    async def fake_call_tool(action):
         return "[模拟执行] 已对 inventory-service 执行回滚：abc1234 → b8c3e2f"
-    async def fake_verify(action):  # 生产 verify_recovery 为 async，节点直接 await
+    async def fake_verify(action):
         return "## 恢复验证\n- 状态 healthy"
-    async def fake_alternative(reason, action, final_answer=""):  # 生产第 3 参可选
+    async def fake_alternative(reason, action, final_answer=""):
         return "建议分页查询改造后再上线。"
-    monkeypatch.setattr(nodes, "execute_action", fake_execute)
+    monkeypatch.setattr(nodes, "call_dangerous_tool", fake_call_tool)
     monkeypatch.setattr(nodes, "verify_recovery", fake_verify)
     monkeypatch.setattr(nodes, "generate_alternative", fake_alternative)
 
@@ -35,7 +35,7 @@ def _initial():
     return {
         "messages": [], "user_query": "支付延迟高", "conversation_id": "t1",
         "final_answer": "根因是 commit abc1234",
-        "proposed_action": {"action_type": "rollback", "target_service": "inventory-service", "commit_id": "b8c3e2f", "description": "回滚", "risk_level": "high"},
+        "proposed_action": {"action_type": "rollback_service", "target_service": "inventory-service", "commit_id": "b8c3e2f", "description": "回滚", "risk_level": "high"},
     }
 
 
@@ -54,6 +54,7 @@ def test_interrupt_freezes_then_resume_approve(monkeypatch):
     final = asyncio.run(graph.ainvoke(Command(resume={"decision": "approve"}), config=config))
     assert "回滚" in final["action_result"]
     assert "恢复验证" in final["action_result"]
+    assert final["execution_mode"] == "approved"
 
 
 def test_resume_reject_generates_alternative(monkeypatch):
@@ -94,3 +95,18 @@ def test_memory_extract_appends_action_result(monkeypatch, temp_data_dirs):
     assert "已回滚" in captured["answer"]
     # 该 state 无 messages → 短对话不触发压缩 → 不返回 conversation_summary（新动态压缩设计）
     assert out == {}, "短对话不触发压缩，不应返回 conversation_summary"
+
+
+def test_low_risk_action_auto_executes_without_interrupt(monkeypatch):
+    """clear_cache 为 low → 不 interrupt，直接自动执行 + execution_mode=auto。"""
+    _patch_executor(monkeypatch)
+    graph = _mini_graph()
+    config = {"configurable": {"thread_id": "t3"}}
+    initial = dict(_initial(), proposed_action={
+        "action_type": "clear_cache", "target_service": "inventory-service",
+        "description": "清缓存", "risk_level": "low"})
+    final = asyncio.run(graph.ainvoke(initial, config=config))
+    assert "自动执行（低风险）" in final["action_result"]
+    assert final["execution_mode"] == "auto"
+    snap = asyncio.run(graph.aget_state(config))
+    assert not (snap.tasks and snap.tasks[0].interrupts), "低风险动作不应触发 interrupt"

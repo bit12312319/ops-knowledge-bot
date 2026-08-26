@@ -84,16 +84,15 @@ def _real_compile():
 def test_full_flow_interrupt_then_approve(monkeypatch, temp_data_dirs):
     def has_action_proposal(content):
         return ActionProposal(has_action=True, action=ProposedAction(
-            action_type="rollback", target_service="inventory-service",
+            action_type="rollback_service", target_service="inventory-service",
             commit_id="b8c3e2f", description="回滚", risk_level="high"))
     _patch_all_llms(monkeypatch, has_action_proposal)
 
-    # 生产 execute_action 为同步（节点经 asyncio.to_thread 调用），须用同步 stub
-    def fake_execute(action):
+    async def fake_call_tool(action):
         return "[模拟执行] 已回滚"
     async def fake_verify(action):
         return "## 恢复验证\n- healthy"
-    monkeypatch.setattr(nodes, "execute_action", fake_execute)
+    monkeypatch.setattr(nodes, "call_dangerous_tool", fake_call_tool)
     monkeypatch.setattr(nodes, "verify_recovery", fake_verify)
 
     graph = _real_compile()

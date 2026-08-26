@@ -6,7 +6,6 @@
 - generate_alternative: 拒绝路径，带拒绝原因让 LLM 生成替代建议
 """
 
-import asyncio
 import json
 import logging
 
@@ -41,19 +40,6 @@ async def call_dangerous_tool(action: dict) -> str:
     if action["action_type"] == "rollback_service":
         return await tool(service=action["target_service"], commit_id=action["commit_id"])
     return await tool(service=action["target_service"])
-
-
-def execute_action(action: dict) -> str:
-    """兼容垫片：执行逻辑已迁入注册表危险工具，供 nodes.action_execute_node 过渡期使用。
-
-    nodes 目前仍是 `asyncio.to_thread(execute_action, action)` 同步调用，
-    在 Task 7 迁移 nodes 到 validate/call_dangerous_tool 后删除本函数。
-    此处仅做同步桥接，保证动作真实经注册表工具链执行（部署状态写盘/调用留痕一致）。
-    """
-    try:
-        return asyncio.run(call_dangerous_tool(action))
-    except KeyError:
-        return f"[执行失败] 未知动作类型 {action.get('action_type')}。"
 
 
 async def verify_recovery(action: dict) -> str:

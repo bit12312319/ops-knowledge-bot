@@ -29,11 +29,11 @@ def _run(state):
 def test_has_action_true(monkeypatch):
     from backend.supervisor.models import ActionProposal, ProposedAction
     p = ActionProposal(has_action=True, action=ProposedAction(
-        action_type="rollback", target_service="inventory-service",
+        action_type="rollback_service", target_service="inventory-service",
         commit_id="b8c3e2f", description="回滚", risk_level="high"))
     _patch_llm(monkeypatch, p)
     out = _run({"final_answer": "根因是 commit abc1234", "user_query": "延迟高"})
-    assert out["proposed_action"]["action_type"] == "rollback"
+    assert out["proposed_action"]["action_type"] == "rollback_service"
 
 
 def test_has_action_false(monkeypatch):
@@ -56,8 +56,29 @@ def test_llm_failure_degrades_to_no_action(monkeypatch):
 
 
 def test_route_has_action_goes_execute():
-    assert route_after_action_propose({"proposed_action": {"action_type": "restart"}}) == "action_execute"
+    assert route_after_action_propose({"proposed_action": {"action_type": "restart_service"}}) == "action_execute"
 
 
 def test_route_no_action_goes_memory():
     assert route_after_action_propose({"proposed_action": None}) == "memory_extract"
+
+
+def test_invalid_params_degrades_to_no_action(monkeypatch):
+    from backend.supervisor.models import ActionProposal, ProposedAction
+    p = ActionProposal(has_action=True, action=ProposedAction(
+        action_type="rollback_service", target_service="inventory-service",
+        description="缺 commit_id", risk_level="high"))  # 缺 commit_id → 无效提案
+    _patch_llm(monkeypatch, p)
+    out = _run({"final_answer": "根因是 commit abc1234", "user_query": "延迟高"})
+    assert out["proposed_action"] is None
+
+
+def test_risk_level_overridden_by_code(monkeypatch):
+    """LLM 输出的 risk_level 一律被 ACTION_RISK 覆盖（确定性优先）。"""
+    from backend.supervisor.models import ActionProposal, ProposedAction
+    p = ActionProposal(has_action=True, action=ProposedAction(
+        action_type="clear_cache", target_service="inventory-service",
+        description="清缓存", risk_level="high"))  # LLM 胡说 high → 代码覆盖为 low
+    _patch_llm(monkeypatch, p)
+    out = _run({"final_answer": "缓存脏数据", "user_query": "支付数据不对"})
+    assert out["proposed_action"]["risk_level"] == "low"
