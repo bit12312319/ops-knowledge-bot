@@ -42,8 +42,10 @@ def load_deployment_state() -> dict:
 def save_deployment_state(state: dict) -> None:
     """写回模拟部署状态 JSON（线程锁防并发写坏）。
 
-    并发说明：写发生在工作线程（asyncio.to_thread），threading.Lock 正确；
-    asyncio.Lock 只锁协程、锁不住线程，不可用。跨进程文件锁留给多 worker 部署（不在本项目范围）。
+    并发说明：写当前在事件循环上同步执行——call_dangerous_tool 直接 await 写工具，
+    不再走 asyncio.to_thread（工作线程）。threading.Lock 保留作防御性串行化，
+    以备未来迁移回工作线程（asyncio.to_thread）时仍正确；asyncio.Lock 只锁协程、
+    锁不住线程，届时不可用。跨进程文件锁留给多 worker 部署（不在本项目范围）。
     """
     with _state_lock:
         with open(settings.DEPLOYMENT_STATE_FILE, "w", encoding="utf-8") as f:
@@ -72,7 +74,9 @@ async def _clear_cache(service: str) -> str:
     description="调整指定服务的副本数（扩缩容，replicas 必须为正整数）",
 )
 async def _scale_service(service: str, replicas: int) -> str:
-    if not isinstance(replicas, int) or replicas < 1:
+    # type() is int（而非 isinstance）：bool 是 int 子类（True==1），
+    # 防御执行层把 true 静默当 1 副本扩缩容。
+    if type(replicas) is not int or replicas < 1:
         return f"[执行失败] replicas 必须为正整数，收到 {replicas}。"
     state = load_deployment_state()
     if service not in state:

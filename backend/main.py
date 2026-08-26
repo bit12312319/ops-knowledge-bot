@@ -242,6 +242,22 @@ async def chat_stream(payload: dict = Body(...)):
                                     }, ensure_ascii=False),
                                 }
 
+                        elif name == "action_execute" and output:
+                            # 低风险动作自动执行：action_execute 节点正常结束（medium/high 会 interrupt，
+                            # 不产生 on_chain_end）。必须把 action_result + execution_mode 推给前端，
+                            # 否则 [自动执行（低风险）]…恢复验证 这段结果在初始流里静默丢失。
+                            action_result = output.get("action_result")
+                            if action_result:
+                                yield {
+                                    "event": "action_result",
+                                    "data": json.dumps({
+                                        "type": "action_result",
+                                        "content": action_result,
+                                        "execution_mode": output.get("execution_mode"),  # auto/approved/None(拒绝)
+                                    }, ensure_ascii=False),
+                                }
+                                logger.info("action_result 推送（execution_mode=%s）", output.get("execution_mode"))
+
                         elif name == "signal_extract" and output:
                             # AMP 消息链：signal_extract 产出 protocol_messages → 推给前端渲染
                             msgs = output.get("protocol_messages") or []
@@ -435,7 +451,8 @@ async def chat_resume(payload: dict = Body(...)):
                         output = event.get("data", {}).get("output", {})
                         if name == "action_execute" and output.get("action_result"):
                             yield {"event": "action_result", "data": json.dumps({
-                                "type": "action_result", "content": output["action_result"]},
+                                "type": "action_result", "content": output["action_result"],
+                                "execution_mode": output.get("execution_mode")},
                                 ensure_ascii=False)}
                         elif name == "memory_extract" and output.get("conversation_summary"):
                             yield {"event": "memory_extract", "data": json.dumps({

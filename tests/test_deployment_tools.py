@@ -57,6 +57,13 @@ def test_scale_invalid_replicas_rejected(tmp_state):
     assert dt.load_deployment_state()["inventory-service"]["replicas"] == 2
 
 
+def test_scale_rejects_bool_replicas(tmp_state):
+    """Pydantic 会把 true 强转 1，但工具层防御：bool 不是 int，拒绝（防执行层静默 1 副本）。"""
+    result = asyncio.run(dt._scale_service(service="inventory-service", replicas=True))
+    assert "正整数" in result
+    assert dt.load_deployment_state()["inventory-service"]["replicas"] == 2
+
+
 def test_clear_cache_records_timestamp(tmp_state):
     result = asyncio.run(dt._clear_cache(service="inventory-service"))
     assert "清空" in result
@@ -82,11 +89,16 @@ def test_risk_mapping():
 
 
 def test_dangerous_tools_not_bound_to_any_worker():
-    """安全断言：4 个高危写工具绝不能出现在任何 Worker 工具列表（LLM 排查阶段碰不到）。"""
+    """安全断言：注册表里所有标 dangerous 的写工具绝不能出现在任何 Worker 工具列表。
+
+    从注册表动态收集 dangerous 集合（而非硬编码工具名）：
+    未来新增写工具会自动纳入断言，不会因名单漏写而静默放行。
+    """
     from backend.tools.registry import (
-        METRICS_TOOLS, LOGS_TOOLS, TRACE_TOOLS, CHANGE_TOOLS, HISTORY_TOOLS, TOPOLOGY_TOOLS,
+        registry, METRICS_TOOLS, LOGS_TOOLS, TRACE_TOOLS, CHANGE_TOOLS, HISTORY_TOOLS, TOPOLOGY_TOOLS,
     )
-    dangerous = {"clear_cache", "scale_service", "restart_service", "rollback_service"}
+    dangerous = {name for name, tool in registry.items() if tool.dangerous}
+    assert dangerous, "注册表应存在 dangerous 工具（否则本测试失去意义）"
     worker_names = set()
     for group in [METRICS_TOOLS, LOGS_TOOLS, TRACE_TOOLS, CHANGE_TOOLS, HISTORY_TOOLS, TOPOLOGY_TOOLS]:
         for t in group:

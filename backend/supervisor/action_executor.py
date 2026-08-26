@@ -25,7 +25,10 @@ def validate_action_params(action: dict) -> bool:
     if action_type not in ACTION_RISK or not target:
         return False
     if action_type == "scale_service":
-        return isinstance(action.get("replicas"), int) and action.get("replicas") >= 1
+        # type() is int（而非 isinstance）：Pydantic 把 "4"→4、true→1 强转在提案解析时已发生，
+        # isinstance(True, int) 也成立；用 type 判定能把 bool 排除，防静默按 1 副本执行。
+        replicas = action.get("replicas")
+        return type(replicas) is int and replicas >= 1
     if action_type == "rollback_service":
         return bool(action.get("commit_id"))
     return True
@@ -33,11 +36,16 @@ def validate_action_params(action: dict) -> bool:
 
 async def call_dangerous_tool(action: dict) -> str:
     """调用注册表里的高危写工具，返回 BaseTool._run 序列化后的文本（含 call_log 留痕）。"""
+    action_type = action.get("action_type", "")
+    # 防御纵深：陈旧检查点可能带旧 action_type（如 "rollback"），propose 已过滤但续跑能绕过。
+    # 未知类型直接返回错误文案，避免 registry.get 抛 KeyError → resume 500。
+    if action_type not in ACTION_RISK:
+        return f"[执行失败] 未知动作类型 {action_type}。"
     from backend.tools.registry import registry
-    tool = registry.get(action["action_type"])
-    if action["action_type"] == "scale_service":
+    tool = registry.get(action_type)
+    if action_type == "scale_service":
         return await tool(service=action["target_service"], replicas=action["replicas"])
-    if action["action_type"] == "rollback_service":
+    if action_type == "rollback_service":
         return await tool(service=action["target_service"], commit_id=action["commit_id"])
     return await tool(service=action["target_service"])
 

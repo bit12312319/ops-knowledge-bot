@@ -68,6 +68,20 @@ def test_search_history_cases_returns_no_high_confidence_signal(monkeypatch):
     assert result[0].get("no_high_confidence") is True
 
 
+def test_all_mcp_tools_excludes_dangerous_tools():
+    """MCP 面绝不能暴露 dangerous 写工具（LLM 有建议权、没有执行权，执行权归 HITL 审批闸门）。"""
+    from backend.tools.registry import registry
+
+    mcp_names = {t.name for t in registry.all_mcp_tools}
+    dangerous = {name for name, t in registry.items() if t.dangerous}
+    assert dangerous, "应存在 dangerous 工具（否则本测试失去意义）"
+    assert not (dangerous & mcp_names), f"MCP 泄漏危险写工具: {dangerous & mcp_names}"
+    # 只读工具仍应完整暴露
+    for read_name in ["get_cpu_usage", "query_prometheus", "query_loki",
+                      "search_knowledge_base", "get_service_topology"]:
+        assert read_name in mcp_names
+
+
 def test_dangerous_tool_bypasses_short_cache():
     """写工具必须旁路短缓存：窗口内重复调用不会命中第一次的陈旧结果。"""
     import asyncio

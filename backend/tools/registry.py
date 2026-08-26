@@ -220,8 +220,13 @@ class ToolRegistry:
 
     @property
     def all_mcp_tools(self) -> list[McpTool]:
-        """返回所有工具的 MCP Tool 定义"""
-        return [t.to_mcp_tool() for t in self._tools.values()]
+        """返回所有只读工具的 MCP Tool 定义。
+
+        dangerous 写工具（clear_cache/scale_service/restart_service/rollback_service）
+        是内部 HITL 审批闸门专用的，绝不通过 MCP 暴露给客户端 LLM——
+        "LLM 有建议权、没有执行权"。执行权只由 action_execute 节点释放。
+        """
+        return [t.to_mcp_tool() for t in self._tools.values() if not t.dangerous]
 
 # ============================================================================
 # 全局单例 & 注册所有工具

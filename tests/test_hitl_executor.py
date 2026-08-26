@@ -37,6 +37,7 @@ def test_validate_action_params_rejects_invalid():
     assert executor.validate_action_params({"action_type": "rollback_service", "target_service": "inventory-service"}) is False
     assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": 0}) is False
     assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": "4"}) is False
+    assert executor.validate_action_params({"action_type": "scale_service", "target_service": "inventory-service", "replicas": True}) is False
     assert executor.validate_action_params({"action_type": "unknown_action", "target_service": "inventory-service"}) is False
     assert executor.validate_action_params({"action_type": "restart_service"}) is False
 
@@ -52,6 +53,14 @@ def test_call_dangerous_tool_clear_cache(tmp_state):
     result = asyncio.run(executor.call_dangerous_tool(
         {"action_type": "clear_cache", "target_service": "inventory-service"}))
     assert "清空" in result
+
+
+def test_call_dangerous_tool_unknown_action_type(tmp_state):
+    """陈旧检查点可能带旧 action_type（propose 已过滤，续跑能绕过）：防御返回错误文案而非 KeyError 500。"""
+    result = asyncio.run(executor.call_dangerous_tool(
+        {"action_type": "restart", "target_service": "inventory-service"}))
+    assert "未知动作类型" in result
+    assert "restart" in result
 
 
 def test_verify_recovery_reports_state_and_loki(monkeypatch, tmp_state):

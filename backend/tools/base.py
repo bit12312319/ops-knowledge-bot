@@ -108,8 +108,9 @@ class BaseTool(ABC):
         """供 LangChain / MCP 调用的统一入口（短缓存去重 + 超时/重试/截断 + call_id 追踪）"""
         # 请求哈希短缓存：工具名 + 参数JSON(排序) 做 key，窗口内相同查询直接回缓存。
         # 缓存命中不算新调用（重复查询），不生成 call_id、不记 call_log。
-        cache_key = f"{self.name}:{json.dumps(kwargs, sort_keys=True, default=str)}"
+        # 只读工具才计算 cache_key；dangerous 写工具旁路缓存，不白算。
         if not self.dangerous:
+            cache_key = f"{self.name}:{json.dumps(kwargs, sort_keys=True, default=str)}"
             cached = _tool_cache.get(cache_key)
             if cached is not None:
                 logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
