@@ -183,6 +183,7 @@ Round 1（LLM 看到"已确认线索"，决定沿线索深挖，指令中携带�
 | AMP 消息双重校验不通过（幻觉 source/悬空引用/越界分数） | 非法消息静默丢弃 + 日志，不写回 State，不炸链路；原始结果仍在 `round_results` 不丢 |
 | AMP 消息构造失败（LLM 提取 ASK/PROPOSE 异常） | 记 warning 跳过该消息，不影响其他 REPORT 消息与信号字段 |
 | 工具调用失败的结果 | `_is_tool_error_summary` 拦截：降级错误 JSON 不进入 AMP 证据链（汇总节点仍能从 State 原始结果看到数据缺失） |
+| LLM 输出动作缺必填参数/未知类型 | `validate_action_params` 拦截 → 视为无动作，不弹审批，记 warning |
 
 ---
 
@@ -434,6 +435,7 @@ Supervisor 下一轮决策 prompt 注入未决 ASK/PROPOSE → 直接回答或�
 | Worker 4: Change | GitHub API（`GITHUB_MOCK_MODE=true` 默认 Mock，可切真实） | ⚠️ 默认 Mock 数据 |
 | Worker 5: History | ChromaDB + 自建知识库（1000+ 案例） | ✅ 100% 真实 |
 | Worker 6: Topology | 模拟拓扑 JSON | ⚠️ 纯模拟数据 |
+| 高危写工具（deployment_tool.py） | `backend/data/deployment_state.json`（模拟部署状态） | ⚠️ 纯模拟写操作（边界：只写 deployment_state.json，绝不触碰真实系统） |
 
 ### 模拟数据生成策略
 
@@ -510,26 +512,31 @@ async def chat_stream(payload: dict):
 
 > ⚠️ 边界诚实标注：Demo 只在**模拟部署环境**执行动作（写 `backend/data/deployment_state.json`），绝不触碰真实 Docker/系统；恢复验证会**重查真实观测数据**（Loki/Prometheus）并如实呈现，禁止 LLM 编造"已恢复"。真实环境只需把执行器替换为 Docker/CI 接口。
 
-系统在汇总出诊断报告后，新增 **动作提案 + 动作执行** 两个节点：当诊断结果含可执行动作（回滚/重启）时，图用 LangGraph 原生 `interrupt()` **动态冻结**整张工作流，把待审批动作提交给人；人批准/拒绝后，通过 `Command(resume=...)` 从同一检查点精确续跑：
+系统在汇总出诊断报告后，新增 **动作提案 + 动作执行** 两个节点：当诊断结果含可执行动作（回滚/重启/扩缩容/清缓存）时，按 `ACTION_RISK` **确定性风险分级**处理——低风险动作自动执行不打扰人，中高风险用 LangGraph 原生 `interrupt()` **动态冻结**整张工作流把待审批动作提交给人；人批准/拒绝后，通过 `Command(resume=...)` 从同一检查点精确续跑：
 
 ```
 summary（诊断报告）
-  → action_propose（LLM 结构化：has_action + action）
-      ├─ has_action=False → memory_extract → END（闲聊/无可执行动作，不打扰人）
-      └─ has_action=True  → action_execute
-                             └─ interrupt() ⏸️ 冻结整张图，等待人工审批
-                                ├─ 批准 → 模拟执行（回滚/重启）+ 重查真实观测验证 → memory_extract → END
-                                └─ 拒绝 → 记录拒绝原因 + LLM 生成替代方案 → memory_extract → END
+  → action_propose（LLM 结构化：has_action + action；validate_action_params 确定性校验）
+      ├─ has_action=False / 参数校验失败 → memory_extract → END（不弹审批、不打扰人）
+      └─ has_action=True → action_execute（按 ACTION_RISK 确定性分流）
+          ├─ low（clear_cache）→ 自动执行：调工具 + 重查真实观测验证 → memory_extract → END（execution_mode=auto）
+          └─ medium/high（scale/restart/rollback）→ interrupt() ⏸️ 冻结整张图，等待人工审批
+              ├─ 批准 → 调真实工具执行 + 重查真实观测验证 → memory_extract → END（execution_mode=approved）
+              └─ 拒绝 → 记录拒绝原因 + LLM 生成替代方案 → memory_extract → END
 ```
 
 - **新增接口**：`POST /api/chat/resume`（请求体 `{conversation_id, decision: approve|reject, comment?}`）—— 用 `Command(resume=...)` + 同一 `thread_id` 续跑被中断的图
 - **中断与续跑机制**：首次流跑到 `interrupt()` 抛 `GraphInterrupt` 静默结束，流结束后用 `graph.aget_state()` 检查挂起审批，命中则推送 `approval_pending` 事件（载荷在 `snapshot.tasks[0].interrupts[0].value`）；续跑流推送 `action_result` 事件
-- **模拟执行器**：`backend/supervisor/action_executor.py` —— rollback 翻转 `current_commit → previous_commit`、restart 刷新部署时间，均写 `backend/data/deployment_state.json`（线程锁防并发）；`verify_recovery()` 重查 Loki/Prometheus 真实观测如实呈现
+- **动作工具化（关键升级）**：4 种动作（`clear_cache` / `scale_service` / `restart_service` / `rollback_service`）工具化进注册表（`backend/tools/deployment_tool.py`，`dangerous=True`、`tool_type=local_file`），由 `call_dangerous_tool()` 走统一工具链执行——**旁路短缓存**（`base.py` 对 dangerous 工具跳过缓存，写操作绝不缓存）、**`call_log` 留痕**（每次真实写调用记录 call_id/参数/结果，证据可追溯），与排查用只读工具在注册表内**分层隔离**（`DANGEROUS_TOOLS` 独立分组，不进任何 Worker 工具列表）
+- **风险确定性分级**：`ACTION_RISK` 映射（`clear_cache`=low / `scale_service`、`restart_service`=medium / `rollback_service`=high）由代码**确定性覆盖**，不靠 LLM 自评（提案里 LLM 填的 risk 直接被代码覆盖）；low 自动执行（`execution_mode=auto`，不打断用户），medium/high `interrupt()` 冻结等人批（`execution_mode=approved`）
+- **三分离（设计核心）**：**阶段分离**——排查（只读）与修复（写）严格两阶段，写只发生在 HITL 动作节点；**池子分离**——写工具不绑定任何 Worker（`DANGEROUS_TOOLS` 独立分组），LLM 在排查阶段碰不到任何写工具；**权限分离**——LLM 只有建议权（结构化提案），执行权收归确定性代码（`ACTION_RISK` 分级 + `validate_action_params` 校验 + `call_dangerous_tool` 执行）
+- **对齐 Claude Code 权限模型**：风险分级对应 Claude Code PreToolUse hook 的权限判定——low 对应"自动执行（auto）"、medium/high 对应"需人工确认（交互式确认）"的敏感操作；三分离与 Claude Code"规则管硬性、LLM 管建议"一致
+- **模拟执行器**：`backend/supervisor/action_executor.py` —— `validate_action_params` 校验提案参数、`call_dangerous_tool` 调注册表里的写工具、`verify_recovery()` 重查 Loki/Prometheus 真实观测如实呈现；写 `backend/data/deployment_state.json`（线程锁防并发）—— rollback 翻转 `current_commit → previous_commit`、restart 刷新部署时间、scale 改 `replicas`、clear_cache 记 `cache_cleared_at`
 - **拒绝反馈重规划**：拒绝时带原因让 LLM 生成替代建议（`ACTION_REJECT_PROMPT`），是面试亮点"拒绝后带反馈重规划"
 - **记忆闭环**：`action_result` 拼接进记忆抽取，跨会话记忆捕获"诊断 → 执行动作 → 验证结论"完整闭环
-- **错误降级**：action_propose LLM 失败重试 2 次后默认 `has_action=False` 不弹审批；resume 会话不存在返回 404；执行器 IO 失败如实记录
+- **错误降级**：action_propose LLM 失败重试 2 次后默认 `has_action=False` 不弹审批；提案缺必填参数/未知动作类型被 `validate_action_params` 拦截视为无动作（见降级表）；resume 会话不存在返回 404；执行器 IO 失败如实记录
 
-> **面试要点**：这是 LangGraph 检查点续跑的深水区——用 `interrupt()` **动态暂停**（非 `interrupt_before` 静态指定），图状态持久化到检查点，人几分钟后回来也能从同一位置无缝续跑。
+> **面试要点**：这是 LangGraph 检查点续跑的深水区——用 `interrupt()` **动态暂停**（非 `interrupt_before` 静态指定），图状态持久化到检查点，人几分钟后回来也能从同一位置无缝续跑。叠加风险分级后形成"**能自动的绝不打扰人、能确定的绝不交给概率**"：low 自动走完、medium/high 冻结等人批，LLM 只有建议权、执行权在确定性代码。
 
 ---
 
@@ -561,7 +568,7 @@ ops-knowledge-bot/
 │   │   ├── change_agent.py          # Worker 4: 变更审查
 │   │   ├── history_agent.py         # Worker 5: 历史案例 RAG（query rewriting + 轮次限制）
 │   │   └── topology_agent.py        # Worker 6: 资源拓扑
-│   ├── tools/                       # 工具层（ToolRegistry 统一注册，@tool_action）
+│   ├── tools/                       # 工具层（ToolRegistry 统一注册，@tool_action；高危写工具 dangerous 标记独立分组）
 │   │   ├── __init__.py
 │   │   ├── base.py                  # BaseTool 基类（LangChain / MCP 双导出）
 │   │   ├── registry.py              # ToolRegistry + 按 Worker 分组的工具列表
@@ -571,7 +578,8 @@ ops-knowledge-bot/
 │   │   ├── jaeger_tool.py           # Jaeger trace 查询
 │   │   ├── github_tool.py           # GitHub 变更查询（Mock / 真实双模式）
 │   │   ├── chroma_tool.py           # ChromaDB 检索（混合检索管线入口）
-│   │   └── topology_tool.py         # 加载模拟拓扑 JSON
+│   │   ├── topology_tool.py         # 加载模拟拓扑 JSON
+│   │   └── deployment_tool.py       # 高危写工具（clear_cache/scale/restart/rollback，dangerous 标记，只写 deployment_state.json）
 │   ├── rag/                         # 混合检索管线（BM25 + 向量 + RRF + 重排）
 │   │   ├── __init__.py
 │   │   ├── document_loader.py       # 文档加载与切分（整条案例一个 chunk）
@@ -659,3 +667,5 @@ ops-knowledge-bot/
 - [x] 错误处理、边界情况
 
 > **简历亮点**: RAG 模块从纯向量检索升级为 BM25+向量混合检索+Cross-Encoder 重排序的插件化管线；编排从静态路由表演进为 LLM 决策驱动的轮次循环；新增 AMP 协议统一 Worker 上报为 REPORT/ASK/PROPOSE 结构化消息（含引用关系与工具真实证据分数），实现多 Agent 证据互证与链路追踪，消息写回 State 前经 Schema + 规则双重校验防 LLM 幻觉污染排查链。展示对 Supervisor 模式、检索工程与消息协议的深入理解。
+
+> **HITL 高危动作审批闸门**：将回滚/重启/扩缩容/清缓存 4 类高危写操作工具化进注册表（带 dangerous 标记、旁路缓存、call_log 留痕），与排查用只读工具分层隔离；LLM 仅有建议权（结构化提案），执行权收归确定性代码——按 risk 确定性分级：低风险自动执行、中高风险 `interrupt()` 冻结等人审批，批准后调用真实工具执行并经真实观测验证、拒绝后带原因重规划（对齐 Claude Code 权限模型）。
