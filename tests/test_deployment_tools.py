@@ -79,3 +79,16 @@ def test_risk_mapping():
         "clear_cache": "low", "scale_service": "medium",
         "restart_service": "medium", "rollback_service": "high",
     }
+
+
+def test_dangerous_tools_not_bound_to_any_worker():
+    """安全断言：4 个高危写工具绝不能出现在任何 Worker 工具列表（LLM 排查阶段碰不到）。"""
+    from backend.tools.registry import (
+        METRICS_TOOLS, LOGS_TOOLS, TRACE_TOOLS, CHANGE_TOOLS, HISTORY_TOOLS, TOPOLOGY_TOOLS,
+    )
+    dangerous = {"clear_cache", "scale_service", "restart_service", "rollback_service"}
+    worker_names = set()
+    for group in [METRICS_TOOLS, LOGS_TOOLS, TRACE_TOOLS, CHANGE_TOOLS, HISTORY_TOOLS, TOPOLOGY_TOOLS]:
+        for t in group:
+            worker_names.add(t.name)
+    assert not (dangerous & worker_names), f"高危写工具绝不能绑定 Worker，冲突: {dangerous & worker_names}"

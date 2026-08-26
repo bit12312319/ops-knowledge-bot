@@ -14,6 +14,9 @@ from backend.tools.jaeger_tool import search_traces, get_trace_detail
 from backend.tools.github_tool import get_recent_commits, get_recent_releases
 from backend.tools.chroma_tool import search_history_cases
 from backend.tools.topology_tool import load_topology
+from backend.tools.deployment_tool import (
+    _clear_cache, _scale_service, _restart_service, _rollback_service,
+)
 from backend.tools.base import BaseTool, tool_action
 
 
@@ -248,6 +251,12 @@ registry.register(_get_recent_releases)
 registry.register(_search_knowledge_base)
 registry.register(_get_service_topology)
 
+# 高危写工具（dangerous=True，只进注册表，不绑定任何 Worker）
+registry.register(_clear_cache)
+registry.register(_scale_service)
+registry.register(_restart_service)
+registry.register(_rollback_service)
+
 
 # ============================================================================
 # 按 Worker Agent 分组（LangChain 用）
@@ -261,4 +270,9 @@ TRACE_TOOLS    = registry.langchain_tools("search_jaeger_traces", "get_trace_det
 CHANGE_TOOLS   = registry.langchain_tools("get_recent_commits", "get_recent_releases")
 HISTORY_TOOLS  = registry.langchain_tools("search_knowledge_base")
 TOPOLOGY_TOOLS = registry.langchain_tools("get_service_topology", "search_knowledge_base")
+
+# 高危写工具分组（供安全断言 + 未来权限层使用）
+DANGEROUS_TOOLS = registry.langchain_tools(
+    "clear_cache", "scale_service", "restart_service", "rollback_service",
+)
 
