@@ -60,12 +60,13 @@ class SignalExtraction(BaseModel):
 
 
 class ProposedAction(BaseModel):
-    """待审批的运维动作（action_propose 输出）"""
-    action_type: str = Field(description="动作类型：rollback | restart")
+    """待审批的运维动作（action_propose 输出，action_type 即工具名）"""
+    action_type: str = Field(description="动作类型（即工具名）：clear_cache | scale_service | restart_service | rollback_service")
     target_service: str = Field(description="目标服务名，如 inventory-service")
-    commit_id: OptPydantic[str] = Field(default=None, description="回滚目标 commit（rollback 时必填）")
+    commit_id: OptPydantic[str] = Field(default=None, description="回滚目标 commit（rollback_service 时必填）")
+    replicas: OptPydantic[int] = Field(default=None, description="目标副本数（scale_service 时必填，≥1）")
     description: str = Field(description="给人类看的动作说明（为什么做、做什么）")
-    risk_level: str = Field(default="medium", description="风险等级：low | medium | high")
+    risk_level: str = Field(default="medium", description="风险等级：low | medium | high（由代码按 ACTION_RISK 覆盖）")
 
 
 class ActionProposal(BaseModel):
@@ -128,5 +129,6 @@ class SupervisorState(TypedDict):
     protocol_messages: Annotated[list, _add_round_results]  # AMP 消息链（REPORT/ASK/PROPOSE，None 哨兵重置）
     supervisor_decision: Optional[dict]
     instruction: Optional[str]
-    proposed_action: Optional[dict]  # 待审批的动作（action_propose 输出；None 表示无动作）
-    action_result: Optional[str]     # 动作执行 + 验证结果（action_execute 输出）
+    proposed_action: Optional[dict]        # 待审批的动作（action_propose 输出；None 表示无动作）
+    action_result: Optional[str]           # 动作执行 + 验证结果（action_execute 输出）
+    execution_mode: Optional[str]          # 动作执行方式：auto（低风险自动）| approved（人工批准）| None（拒绝）
