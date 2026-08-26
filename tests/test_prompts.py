@@ -47,5 +47,14 @@ def test_action_propose_prompt_format_ok():
     prompts.ACTION_PROPOSE_PROMPT.format(user_query="q", final_answer="a")
 
 
+def test_action_propose_prompt_has_four_actions():
+    from backend.prompts import ACTION_PROPOSE_PROMPT
+    for name in ["clear_cache", "scale_service", "restart_service", "rollback_service"]:
+        assert name in ACTION_PROPOSE_PROMPT, f"prompt 必须包含动作 {name}"
+    assert "risk_level" not in ACTION_PROPOSE_PROMPT, "risk 由代码确定性映射，prompt 不应要求 LLM 输出"
+    assert "commit_id" in ACTION_PROPOSE_PROMPT
+    assert "replicas" in ACTION_PROPOSE_PROMPT
+
+
 def test_action_reject_prompt_nonempty():
     assert str(prompts.ACTION_REJECT_PROMPT).strip()

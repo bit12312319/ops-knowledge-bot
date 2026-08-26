@@ -287,7 +287,7 @@ FALLBACK_REWRITE_PROMPT = """你是运维问题改写器。用户输入可能非
 
 
 # HITL 动作提案 —— 判断诊断结果是否包含可执行动作（{user_query} {final_answer}）
-ACTION_PROPOSE_PROMPT = """你是一名运维动作提案专家。根据用户问题和最终诊断报告，判断是否有一个明确、可执行的修复动作（回滚/重启）需要人工批准。
+ACTION_PROPOSE_PROMPT = """你是一名运维动作提案专家。根据用户问题和最终诊断报告，判断是否有一个明确、可执行的修复动作需要人工批准。
 
 ## 输入
 用户问题:
@@ -296,22 +296,26 @@ ACTION_PROPOSE_PROMPT = """你是一名运维动作提案专家。根据用户�
 最终诊断报告:
 {final_answer}
 
-## 可执行动作（仅这两种）
-- rollback（回滚）：诊断根因指向某个变更（commit）导致故障，可回滚到该提交的上一版本。
-- restart（重启）：诊断根因指向运行时资源泄漏（如 OOM/连接池耗尽），重启服务可清除。
+## 可执行动作（仅以下四种，action_type 即工具名）
+- rollback_service（回滚）：诊断根因指向某个变更（commit）导致故障，可回滚到该提交的上一版本。必填 commit_id（回滚目标 commit）。
+- restart_service（重启）：诊断根因指向运行时资源泄漏（如 OOM/连接池耗尽）且无明确坏提交，重启服务可清除。
+- scale_service（扩缩容）：诊断根因指向容量不足（流量高峰/副本数不够）。必填 replicas（目标副本数，正整数）。
+- clear_cache（清缓存）：诊断根因指向缓存脏数据/缓存未刷新。
 
-## 判断规则
-1. has_action 只在该动作明确、单一、属于上列两种时填 true，否则 false。
-2. 闲聊/仅分析/动作模糊或属于多种动作的组合 → has_action=false，不打扰人。
-3. 绝不能编造动作：证据不足时不提动作。
+## 选择规则
+1. OOM 分两种：变更引入（如全量加载改内存）→ rollback_service；运行时泄漏（无坏提交）→ restart_service。
+2. has_action 只在该动作明确、单一、属于上列四种时填 true，否则 false。
+3. 闲聊/仅分析/动作模糊或属于多种动作的组合 → has_action=false，不打扰人。
+4. 绝不能编造动作：证据不足时不提动作。
+
+## 输出示例（供参考格式，不要复制内容）
+- rollback_service：{{action_type: "rollback_service", target_service: "inventory-service", commit_id: "b8c3e2f", description: "回滚全量加载改动以消除 OOM"}}
+- scale_service：{{action_type: "scale_service", target_service: "inventory-service", replicas: 4, description: "流量高峰，扩容到 4 副本"}}
+- restart_service：{{action_type: "restart_service", target_service: "inventory-service", description: "重启清除内存泄漏"}}
+- clear_cache：{{action_type: "clear_cache", target_service: "payment-service", description: "清缓存排除脏数据"}}
 
 ## 输出
-结构化输出 {{has_action, action}}。action 字段：
-- action_type: rollback 或 restart
-- target_service: 故障服务名（如 inventory-service）
-- commit_id: rollback 时填回滚目标 commit（即故障提交的上一版）
-- description: 给人类看的一句话动作说明（为什么做、做什么）
-- risk_level: low | medium | high（按影响面评估）"""
+结构化输出 {{has_action, action}}。action 字段：action_type / target_service / commit_id（仅回滚时填）/ replicas（仅扩容时填）/ description。"""
 
 
 # HITL 拒绝替代建议 —— 人拒绝动作后，带拒绝原因生成替代方案（{reason} {action} {final_answer}）
