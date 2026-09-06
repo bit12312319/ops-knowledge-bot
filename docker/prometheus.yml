@@ -11,6 +11,12 @@ scrape_configs:
     static_configs:
       - targets: ["node_exporter:9100"]
 
+  # mock 指标导出器：为模拟服务（app= 标签）提供 CPU/内存/GC/延迟/错误率指标，
+  # 让 metrics agent 能查到与日志/链路一致的故障证据（case_001 OOM / case_002 CPU 等）
+  - job_name: "mock_exporter"
+    static_configs:
+      - targets: ["mock_exporter:9600"]
+
   - job_name: "ops-knowledge-bot"
     static_configs:
       - targets: ["host.docker.internal:8000"]

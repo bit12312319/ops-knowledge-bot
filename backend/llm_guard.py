@@ -6,6 +6,8 @@
 
 import logging
 
+import asyncio
+
 from backend.config import settings
 
 logger = logging.getLogger(__name__)
@@ -59,14 +61,25 @@ def truncate_messages(messages, max_tokens: int) -> list:
 async def safe_ainvoke(llm, messages, *, max_tokens: int | None = None):
     """计数 → 截断最早消息 → 调用；LLM 异常捕获降级，不抛。
 
+    429 限流做一次退避重试（组织级 RPM 很低时，并行 Worker 容易瞬时撞限）。
+
     Returns:
         (ok, result) — ok=False 时 result 为错误信息字符串（调用方返回降级结果）。
     """
     max_tokens = max_tokens or settings.MAX_CONTEXT_TOKENS
     msgs = truncate_messages(messages, max_tokens)
-    try:
-        result = await llm.ainvoke(msgs)
-        return True, result
-    except Exception as e:
-        logger.warning("LLM 调用失败（降级，不炸链路）: %s", e)
-        return False, f"LLM 调用失败: {e}"
+    last_err = None
+    for attempt in range(3):
+        try:
+            result = await llm.ainvoke(msgs)
+            return True, result
+        except Exception as e:
+            last_err = e
+            if getattr(e, "status_code", None) == 429 and attempt < 2:
+                wait = 2.0 * (attempt + 1)
+                logger.warning("LLM 限流(429)，%.1fs 后重试(%d/3)", wait, attempt + 1)
+                await asyncio.sleep(wait)
+                continue
+            break
+    logger.warning("LLM 调用失败（降级，不炸链路）: %s", last_err)
+    return False, f"LLM 调用失败: {last_err}"

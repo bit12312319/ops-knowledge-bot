@@ -31,8 +31,8 @@ classification_llm = ChatOpenAI(   # 记忆抽取（会话关键事实 / 摘要�
     temperature=0,
 )
 
-decision_llm = ChatOpenAI(         # Supervisor ReAct 决策（deepseek-chat，支持 structured output）
-    model="deepseek-chat",
+decision_llm = ChatOpenAI(         # Supervisor ReAct 决策（跟随 settings.llm_model，支持 structured output）
+    model=settings.llm_model,
     api_key=settings.llm_api_key,
     base_url=settings.llm_base_url,
     temperature=0,

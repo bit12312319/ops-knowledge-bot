@@ -41,6 +41,7 @@ class AgentMessage(BaseModel):
         default_factory=list,
         description="引用的 call_id 或前置 msg_id（证据互证）",
     )
+    # 目前还没有接通 留个接口到后面要扩展的时候再做
     evidence_score: Optional[float] = Field(
         default=None,
         description="工具返回的真实分数（检索相似度等），无则不填；绝不填 LLM 自评分",

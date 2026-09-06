@@ -1,21 +1,36 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-langgraph==0.3.14
-langgraph-checkpoint-sqlite==2.0.1  # AsyncSqliteSaver?? aiosqlite 0.20.0??????
-langchain==0.3.13
-langchain-openai==0.3.2
-tiktoken  # 组装后精确 token 计数（触发压缩阈值 + LLM 调用兜底防线）
-langchain-community==0.3.13
-pydantic==2.10.4
-pydantic-settings==2.7.1
-python-dotenv==1.0.1
+# 依赖版本对齐"独立版全局已验证可跑通"的版本集（Python 3.13）：
+# 老 pin（chromadb 0.5.23 等）无 cp313 wheel，在 py3.13 上装不起来；新版实测 pytest 224 全过。
+fastapi==0.141.1
+uvicorn[standard]==0.52.1
+
+# LangGraph Supervisor 编排 + 检查点（DAG/审批续跑依赖 AsyncSqliteSaver）
+langgraph==1.2.10
+langgraph-checkpoint==4.1.1
+langgraph-checkpoint-sqlite==3.1.1  # AsyncSqliteSaver（langgraph 1.x 配对 sqlite 3.x）
+aiosqlite==0.22.1
+
+langchain==1.3.14
+langchain-core==1.5.3
+langchain-openai==1.4.1
+langchain-community==0.4.2
+langchain-classic==1.0.8
+langchain-text-splitters==1.1.2
+
+mcp==1.27.2  # 工具层 MCP 双导出（backend/tools/base.py 需要）
+
+tiktoken==0.12.0  # 组装后精确 token 计数（触发压缩阈值 + LLM 调用兜底防线）
+pydantic==2.13.4
+pydantic-settings==2.14.2
+python-dotenv==1.2.2
 httpx==0.28.1
-requests==2.32.3
-sse-starlette==2.2.1
-sentence-transformers>=3.0.0
+requests==2.33.1
+sse-starlette==3.4.6
+
+sentence-transformers==5.6.1
+torch==2.11.0
 
 rank-bm25==0.2.2
 jieba==0.42.1
 
-#需要用C++编译或者 强制用预编译 wheel，跳过编译
-chromadb==0.5.23
+# chromadb 用有 cp313 预编译 wheel 的版本，跳过 C++ 编译
+chromadb==1.5.9

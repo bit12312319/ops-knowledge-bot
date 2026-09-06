@@ -11,3 +11,4 @@ import backend.agents.trace_agent  # noqa: F401 — side-effect: registers into 
 import backend.agents.change_agent  # noqa: F401 — side-effect: registers into WORKER_REGISTRY
 import backend.agents.history_agent  # noqa: F401 — side-effect: registers into WORKER_REGISTRY
 import backend.agents.topology_agent # noqa: F401 — side-effect: registers into WORKER_REGISTRY
+import backend.agents.alert_agent # noqa: F401 — side-effect: registers into WORKER_REGISTRY

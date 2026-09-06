@@ -1,0 +1,80 @@
+{
+  "description": "模拟告警中心数据 —— 服务名对齐 topology.json，时间用相对分钟数（读取时换算 ISO，保证落在查询窗口内不过期）",
+  "active_alerts": [
+    {
+      "alertname": "HighCPU",
+      "service": "inventory-service",
+      "severity": "critical",
+      "status": "firing",
+      "summary": "inventory-service CPU 使用率持续超过 90%（>5min）",
+      "minutes_ago": 5,
+      "labels": { "instance": "inventory-service:8083" },
+      "annotations": { "description": "持续 5 分钟，内存占用同步偏高，疑似全量加载引入" }
+    },
+    {
+      "alertname": "HighMemory",
+      "service": "inventory-service",
+      "severity": "warning",
+      "status": "firing",
+      "summary": "inventory-service 堆内存使用率持续超过 85%",
+      "minutes_ago": 8,
+      "labels": { "instance": "inventory-service:8083" },
+      "annotations": { "description": "与 HighCPU 时间吻合，怀疑同一根因" }
+    },
+    {
+      "alertname": "P99High",
+      "service": "payment-service",
+      "severity": "critical",
+      "status": "firing",
+      "summary": "payment-service p99 延迟超过 3s（基线 200ms）",
+      "minutes_ago": 12,
+      "labels": { "instance": "payment-service:8081" },
+      "annotations": { "description": "依赖 inventory-service 变慢，疑似上游传播" }
+    },
+    {
+      "alertname": "DiskAlmostFull",
+      "service": "mysql-inventory",
+      "severity": "warning",
+      "status": "firing",
+      "summary": "mysql-inventory 磁盘使用率超过 85%",
+      "minutes_ago": 60,
+      "labels": { "instance": "mysql-inventory:3306" },
+      "annotations": { "description": "告警风暴历史相关，需关注数据增长" }
+    }
+  ],
+  "alert_history": [
+    {
+      "alertname": "OOMKilled",
+      "service": "inventory-service",
+      "severity": "critical",
+      "status": "resolved",
+      "summary": "inventory-service OOM 被杀进程",
+      "minutes_ago": 240,
+      "ended_minutes_ago": 180,
+      "labels": { "instance": "inventory-service:8083" },
+      "annotations": { "description": "全量加载到内存引入，回滚后恢复" }
+    },
+    {
+      "alertname": "HighCPU",
+      "service": "inventory-service",
+      "severity": "critical",
+      "status": "resolved",
+      "summary": "inventory-service CPU 飙高",
+      "minutes_ago": 1440,
+      "ended_minutes_ago": 1380,
+      "labels": { "instance": "inventory-service:8083" },
+      "annotations": { "description": "凌晨批量任务引起，非故障" }
+    },
+    {
+      "alertname": "AlertStorm",
+      "service": "gateway",
+      "severity": "critical",
+      "status": "resolved",
+      "summary": "gateway 告警风暴（50+ 条告警同时触发）",
+      "minutes_ago": 4320,
+      "ended_minutes_ago": 4200,
+      "labels": { "instance": "gateway:8080" },
+      "annotations": { "description": "上游支付服务雪崩导致网关大面积 5xx" }
+    }
+  ]
+}

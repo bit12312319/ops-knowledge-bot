@@ -4,6 +4,7 @@ from backend.agents import WORKER_REGISTRY
 from backend.prompts import (
     METRICS_SYSTEM_PROMPT, LOGS_SYSTEM_PROMPT, TRACE_SYSTEM_PROMPT,
     CHANGE_SYSTEM_PROMPT, TOPOLOGY_SYSTEM_PROMPT, HISTORY_SYSTEM_PROMPT,
+    ALERT_SYSTEM_PROMPT,
 )
 
 
@@ -15,6 +16,7 @@ def test_agent_system_prompts_bound_to_prompts_module():
         "change": CHANGE_SYSTEM_PROMPT,
         "topology": TOPOLOGY_SYSTEM_PROMPT,
         "history": HISTORY_SYSTEM_PROMPT,
+        "alert": ALERT_SYSTEM_PROMPT,
     }
     for wtype, prompt in expected.items():
         assert WORKER_REGISTRY[wtype].system_prompt is prompt, (

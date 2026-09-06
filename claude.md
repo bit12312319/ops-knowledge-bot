@@ -16,7 +16,7 @@
 | **向量数据库** | ChromaDB（向量存储）+ BGE-M3 / `BAAI/bge-m3`（嵌入模型，1024维，中英双语） |
 | **混合检索** | BM25 稀疏检索（jieba 分词）+ 稠密向量检索（BGE-M3），RRF 融合 |
 | **重排序** | Cross-Encoder（`BAAI/bge-reranker-v2-m3`），检索管线可插拔扩展 |
-| **LLM** | 支持 OpenAI / DeepSeek API 切换 |
+| **LLM** | 支持 OpenAI / DeepSeek / Kimi（Moonshot）API 切换 |
 | **外部系统** | Prometheus（指标）、Loki（日志）、Jaeger（链路追踪）、GitHub API（变更审查） |
 | **容器化** | Docker Compose |
 | **前端设计** | frontend-design + UI/UX Pro Max skill |
@@ -33,7 +33,8 @@
                         ├── Worker 3: 链路追踪 Agent → Jaeger（Docker + 模拟 trace）
                         ├── Worker 4: 变更审查 Agent → GitHub API（默认 Mock，可切真实）
                         ├── Worker 5: 历史案例 Agent → ChromaDB RAG（真实数据，1000+ 案例）
-                        └── Worker 6: 资源拓扑 Agent → 模拟拓扑 JSON
+                        ├── Worker 6: 资源拓扑 Agent → 模拟拓扑 JSON
+                        └── Worker 7: 告警分析 Agent → 模拟告警中心 JSON（本地 alerts.json）
                                 ↓
                         汇总节点 → 综合研判 → 动作提案（HITL）
                         可执行动作 → interrupt() 冻结等人审批 → 批准模拟执行+验证 / 拒绝替代建议
@@ -78,8 +79,12 @@ class SupervisorState(TypedDict):
     # 最终综合分析结果
     final_answer: Optional[str]
 
-    # 错误降级标记（累积 + 去重 reducer）
+    # 错误降级标记（累积 + 去重 reducer）—— 生产者在 router（依赖跳过）与 worker_executor（执行失败）
     degraded_workers: Annotated[list, _add_degraded_workers]
+
+    # 排查任务 DAG —— 每轮计划（pending/skipped + 依赖 + 跳过原因）与执行态（completed/failed），
+    # task_id 键控 upsert reducer 深合并；SSE task_plan 事件推前端做 DAG 视图
+    task_dag: Annotated[list, _upsert_task_dag]
 
     # 跨 Agent 信号字段 —— 每轮由信号提取节点（LLM）从 Worker 结果中抽取，
     # 写回后注入下一轮决策 prompt 驱动查询缩小范围；空是合法信号不是错误
@@ -121,7 +126,7 @@ START → memory_recall（跨会话记忆召回）
 **确定性兜底（防止 LLM 失控）**：
 1. **结构化输出失败**：重试 2 次，仍失败 → 关键词判断运维问题 → 默认派 metrics + logs + history。
 2. **Round 0 守卫**：LLM 首轮误判为 summarize、且问题含运维关键词 → 规则强制派默认 Worker。
-3. **拓扑硬门槛**：LLM 决策含 topology 但 `fault_service` 为空 → 路由层直接跳过（硬规则，非 LLM 自觉）。
+3. **任务 DAG 依赖检查（拓扑硬门槛泛化）**：`task_planner.py` 的声明式依赖表 `WORKER_DEPENDENCIES`（当前 `topology → fault_service`）把"某个 Worker 现在能不能开始"收敛为确定性 `check_worker_dependencies`（复用信号校验屏障）。LLM 决策含 topology 但 `fault_service` 为空 → 计划标 skipped 带原因、不进 Send、进 degraded_workers；服务名补上后后续轮次仍可再派。依赖表可扩展（如 `change → anomaly_time_range`），未来把软依赖变硬规则只改这张表。
 4. **轮次上限**：round ≥ 3 强制汇总，几何上保证不无限循环。
 5. **扇出为空**：决策为 call_workers 但过滤后无 Worker 可派 → 降级汇总。
 6. **未知 Worker 名过滤**：决策派发不在 WORKER_REGISTRY 的 Worker 类型（如 LLM 拼错 `log_woker`）→ 路由层派发前拦截 + 执行层兜底返回降级结果，两道防线。
@@ -353,6 +358,17 @@ Supervisor 下一轮决策 prompt 注入未决 ASK/PROPOSE → 直接回答或�
 - **设计意图**: 展示 Agent 间信息传递 —— Topology Agent 不直接对应用户提问，而是接受其他 Worker 发现的故障服务名作为输入
 - **触发场景**: 用户问 "这个服务挂了会影响哪些下游"（显式触发），或在故障排查中 Supervisor 自动调用（隐式触发，当 `fault_service` 非空时）
 
+### Worker 7：告警分析 Agent（Alert Agent）
+- **职责**: 提供告警上下文——当前活跃告警、按服务查历史告警，区分"当前正在触发 vs 历史反复出现"
+- **工具**: 本地模拟告警 JSON（`backend/data/alerts.json`，Alertmanager v2 简化结构，服务名对齐拓扑）
+- **工具签名**:
+  - `get_active_alerts(service: str = "") -> dict` — 活跃告警列表，可按服务过滤（留空返回全部）
+  - `get_alerts_by_service(service: str) -> dict` — 该服务活跃+历史全部告警（新→旧），判断反复性
+  - **防幻觉**: service 入参过 `normalize_service_name`，匹配不上返回空（绝不回退成返回全部）
+- **实现**: 仿 topology_tool 的 local_file 模式；时间用相对分钟数 `minutes_ago` 存储、读取时换算 ISO（数据永远不过期）
+- **入口联动（主动排查）**: `POST /api/alerts/trigger` 接收告警 webhook → 告警 labels 经校验屏障预填 `fault_service`、`startsAt` 推导 `anomaly_time_range` → 触发 Supervisor 主动排查（从"被动问答"升级"主动排查"）；服务名已知 → 任务 DAG 的拓扑依赖直接放行，无 skipped
+- **触发场景**: 告警触发排查（入口自动派）、用户问 "最近有什么告警"、"这个服务反复告警吗"
+
 ---
 
 ## 面试 Demo 演示脚本（核心亮点）
@@ -500,7 +516,8 @@ async def chat_stream(payload: dict):
 **实际推送的事件类型**：
 - `memory_recall` — 开始检索跨会话记忆
 - `round_start` / `round_end` — 第 N 轮开始 / 结束（round_end 含 LLM 决策理由 reasoning）
-- `worker_start` / `worker_done` — Worker 开始（worker_type + round + instruction）/ 返回结果
+- `task_plan` — 本轮排查任务 DAG 计划（pending/skipped + 依赖 + 跳过原因），先于 worker_start，前端据此渲染 DAG 视图
+- `worker_start` / `worker_done` — Worker 开始（worker_type + round + instruction）/ 返回结果（worker_done 含任务状态 completed/failed）
 - `final_answer` — 最终诊断报告（含 degraded_workers 标记）
 - `memory_extract` — 记忆抽取完成
 - `ping` — 每 15s 心跳，防止长 LLM 调用期间连接被代理断开（最多 30 分钟）
@@ -553,13 +570,14 @@ ops-knowledge-bot/
 │   ├── config.py                    # 全局配置（.env 读取）
 │   ├── factory.py                   # LLM 实例工厂 + 通用 Function Calling 执行器
 │   ├── prompts.py                   # 集中管理 11 个 Prompt
-│   ├── supervisor/                  # Supervisor 包（models / nodes / service_registry / graph）
+│   ├── supervisor/                  # Supervisor 包（models / nodes / task_planner / service_registry / graph）
 │   │   ├── __init__.py              # 公共接口重新导出
 │   │   ├── models.py                # State Schema + Pydantic 决策模型 + Reducer
 │   │   ├── nodes.py                 # 图节点：router / signal_extract / worker_executor / summary / 记忆节点
+│   │   ├── task_planner.py          # 排查任务 DAG：声明式依赖表 + 确定性 can_start（拓扑硬门槛泛化）
 │   │   ├── service_registry.py      # 信号校验屏障：已知服务注册表 + 服务名归一化
 │   │   └── graph.py                 # 图装配与编译（AsyncSqliteSaver 检查点）
-│   ├── agents/                      # 6 个 Worker Agent（BaseAgent + WORKER_REGISTRY 注册）
+│   ├── agents/                      # 7 个 Worker Agent（BaseAgent + WORKER_REGISTRY 注册）
 │   │   ├── __init__.py              # Worker 注册表
 │   │   ├── base.py                  # BaseAgent 基类（统一 LLM 调用 + 工具循环 + 错误兜底）
 │   │   ├── metrics_agent.py         # Worker 1: 指标分析
@@ -567,7 +585,8 @@ ops-knowledge-bot/
 │   │   ├── trace_agent.py           # Worker 3: 链路追踪
 │   │   ├── change_agent.py          # Worker 4: 变更审查
 │   │   ├── history_agent.py         # Worker 5: 历史案例 RAG（query rewriting + 轮次限制）
-│   │   └── topology_agent.py        # Worker 6: 资源拓扑
+│   │   ├── topology_agent.py        # Worker 6: 资源拓扑
+│   │   └── alert_agent.py           # Worker 7: 告警分析（活跃/历史告警）
 │   ├── tools/                       # 工具层（ToolRegistry 统一注册，@tool_action；高危写工具 dangerous 标记独立分组）
 │   │   ├── __init__.py
 │   │   ├── base.py                  # BaseTool 基类（LangChain / MCP 双导出）
@@ -579,6 +598,7 @@ ops-knowledge-bot/
 │   │   ├── github_tool.py           # GitHub 变更查询（Mock / 真实双模式）
 │   │   ├── chroma_tool.py           # ChromaDB 检索（混合检索管线入口）
 │   │   ├── topology_tool.py         # 加载模拟拓扑 JSON
+│   │   ├── alertmanager_tool.py     # 告警查询（get_active_alerts / get_alerts_by_service，本地 JSON）
 │   │   └── deployment_tool.py       # 高危写工具（clear_cache/scale/restart/rollback，dangerous 标记，只写 deployment_state.json）
 │   ├── rag/                         # 混合检索管线（BM25 + 向量 + RRF + 重排）
 │   │   ├── __init__.py
@@ -595,6 +615,7 @@ ops-knowledge-bot/
 │   └── data/
 │       ├── knowledge_base/          # 1000+ 条历史案例 JSON（用于 RAG）
 │       ├── topology.json            # 模拟服务拓扑
+│       ├── alerts.json              # 模拟告警中心数据（活跃 + 历史，服务名对齐拓扑）
 │       ├── chroma_db/               # ChromaDB 持久化目录（运行时生成）
 │       ├── checkpoints.db           # LangGraph 检查点（SQLite）
 │       └── conversations.db         # 会话记录（SQLite）

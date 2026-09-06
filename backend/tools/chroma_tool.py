@@ -52,9 +52,8 @@ def get_client() -> chromadb.PersistentClient:
 
 
 def _get_retrieval_pipeline(collection):
-    """Build or return cached RetrievalPipeline.
-
-    Returns None if knowledge base is empty or BM25 deps unavailable.
+    """
+        构建或返回缓存的 RetrievalPipeline。 如果知识库为空或 BM25 依赖不可用，返回 None
     """
     global _pipeline, _bm25_retriever
     if _pipeline is not None:

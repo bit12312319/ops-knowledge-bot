@@ -7,6 +7,12 @@
         <span class="header-subtitle">Supervisor Multi-Agent System</span>
       </div>
       <div class="header-right">
+        <el-button
+          size="small"
+          type="warning"
+          :disabled="currentSession?.isRunning"
+          @click="handleSimulateAlert"
+        >⚡ 模拟告警</el-button>
         <el-tag :type="statusType" size="small">{{ statusText }}</el-tag>
       </div>
     </header>
@@ -41,6 +47,7 @@
       <div v-if="tracePanelVisible" class="trace-panel">
         <AgentTrace
           :workers="currentSession?.workers || []"
+          :taskDag="currentSession?.taskDag || []"
           :protocolMessages="currentSession?.protocolMessages || []"
           :finalAnswer="currentSession?.finalAnswer || ''"
           :degradedWorkers="currentSession?.degradedWorkers || []"
@@ -68,7 +75,7 @@ import { ElMessage } from 'element-plus'
 import ChatWindow from './components/ChatWindow.vue'
 import Sidebar from './components/Sidebar.vue'
 import AgentTrace from './components/AgentTrace.vue'
-import { chatStream, resumeChat } from './api/chat.js'
+import { chatStream, resumeChat, alertStream } from './api/chat.js'
 import { submitCorrection } from './api/chat.js'
 import { useConversations } from './composables/useConversations.js'
 
@@ -124,16 +131,10 @@ async function handleRemove(id) {
   await refreshList()
 }
 
-function handleSend(query) {
-  const session = currentSession.value
-  if (!query.trim() || !activeId.value || session?.isRunning) return
-
-  // 添加用户消息
-  appendUser(query)
-
-  // 重置状态
-  const s = ensureSession(activeId.value)
+/** 重置会话的流式状态（新问答 / 模拟告警共用） */
+function resetStreamState(s) {
   s.workers = []
+  s.taskDag = []
   s.protocolMessages = []
   s.finalAnswer = ''
   s.degradedWorkers = []
@@ -142,19 +143,30 @@ function handleSend(query) {
   s.pendingAction = null
   s.pendingQuestion = ''
   s.isRunning = true
-  let currentRoundReasoning = ''
+}
 
-  // SSE 流式请求
-  chatStream(query, activeId.value, {
+/** 构造 SSE 流式回调集（问答 / 主动排查共用同一套事件处理） */
+function makeStreamCallbacks(s) {
+  let currentRoundReasoning = ''
+  return {
     onStart(data) {
-      // 后端兜底回传 conversation_id 时，若本地无 id 则采用（本实现前端权威，一般不会发生）
-      console.log('诊断开始:', data.query, '会话:', data.conversation_id)
+      console.log('诊断开始:', data.query || data.alert, '会话:', data.conversation_id)
     },
     onRoundStart(data) {
       console.log('Round', data.round, '开始')
     },
     onRoundEnd(data) {
       currentRoundReasoning = data.reasoning || ''
+    },
+    onTaskPlan(data) {
+      // 排查任务 DAG：router 每轮推来计划基底（pending/skipped + 依赖 + 原因），
+      // 按 task_id 深合并（与后端 reducer 同语义，worker_start/done 再叠加执行态）
+      const tasks = data.tasks || []
+      const byId = new Map((s.taskDag || []).map(t => [t.task_id, t]))
+      for (const t of tasks) {
+        byId.set(t.task_id, { ...(byId.get(t.task_id) || {}), ...t })
+      }
+      s.taskDag = Array.from(byId.values())
     },
     onWorkerStart(data) {
       s.workers.push({
@@ -166,6 +178,10 @@ function handleSend(query) {
         instruction: data.instruction || '',
         roundReasoning: currentRoundReasoning,
       })
+      // 任务 DAG：Worker 开始执行 → 对应任务 in_progress
+      const tid = `${data.name}:${data.round ?? 0}`
+      const entry = (s.taskDag || []).find(t => t.task_id === tid)
+      if (entry) entry.status = 'in_progress'
       currentRoundReasoning = ''
     },
     onWorkerDone(data) {
@@ -178,6 +194,10 @@ function handleSend(query) {
         worker.resultKey = data.result_key
         worker.endTime = new Date()
       }
+      // 任务 DAG：Worker 完成 → 对应任务 completed/failed（后端 worker_done.status）
+      const tid = `${data.name}:${round}`
+      const entry = (s.taskDag || []).find(t => t.task_id === tid)
+      if (entry) entry.status = data.status || 'completed'
     },
     onAmpMessage(data) {
       // AMP 消息链：累积 signal_extract 推来的 REPORT/ASK/PROPOSE
@@ -216,7 +236,43 @@ function handleSend(query) {
         cur.isRunning = false
       }
     },
+  }
+}
+
+function handleSend(query) {
+  const session = currentSession.value
+  if (!query.trim() || !activeId.value || session?.isRunning) return
+
+  // 添加用户消息 + 重置状态 + SSE 流式请求
+  appendUser(query)
+  const s = ensureSession(activeId.value)
+  resetStreamState(s)
+  chatStream(query, activeId.value, makeStreamCallbacks(s))
+}
+
+function handleSimulateAlert() {
+  const session = currentSession.value
+  if (session?.isRunning) return
+
+  // 复用当前会话；无则新建（模拟告警也要落在某个会话里展示）
+  const cid = activeId.value || create()
+  const s = ensureSession(cid)
+
+  const mockAlert = {
+    labels: { alertname: 'HighCPU', severity: 'critical', service: 'inventory-service' },
+    annotations: { summary: 'inventory-service CPU 使用率持续超过 90%（>5min）' },
+    startsAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+  }
+
+  s.messages.push({
+    role: 'user',
+    content: '[告警] HighCPU 命中 inventory-service（critical），系统自动发起排查',
+    timestamp: new Date().toISOString(),
   })
+
+  resetStreamState(s)
+  // 主动排查：告警 webhook → Supervisor（与问答共用同一套 SSE 回调）
+  alertStream({ ...mockAlert, conversation_id: cid }, makeStreamCallbacks(s))
 }
 
 function handleApprove(comment) {

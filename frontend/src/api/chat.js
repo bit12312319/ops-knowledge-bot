@@ -9,12 +9,23 @@ const api = axios.create({
  * SSE 流式聊天（POST，fetch + ReadableStream）
  * @param {string} query
  * @param {string} conversationId
- * @param {object} callbacks - { onStart, onRoundStart, onRoundEnd, onWorkerStart,
+ * @param {object} callbacks - { onStart, onRoundStart, onRoundEnd, onTaskPlan, onWorkerStart,
  *   onWorkerDone, onAmpMessage, onFinalAnswer, onApprovalPending, onActionResult, onError, onEnd }
  * @returns {AbortController}
  */
 export async function chatStream(query, conversationId, callbacks) {
   return consumeSSE('/api/chat/stream', { query, conversation_id: conversationId }, callbacks)
+}
+
+/**
+ * 告警触发主动排查（POST /api/alerts/trigger，SSE）
+ * 复用 chatStream 同一套事件回调；后端 start 事件带 source: "alert"
+ * @param {object} alertPayload - { labels: {alertname, severity, service}, annotations, startsAt, conversation_id? }
+ * @param {object} callbacks - 与 chatStream 相同
+ * @returns {AbortController}
+ */
+export async function alertStream(alertPayload, callbacks) {
+  return consumeSSE('/api/alerts/trigger', alertPayload, callbacks)
 }
 
 /**
@@ -93,6 +104,7 @@ export function handleEventBlock(block, callbacks) {
     case 'start': callbacks.onStart?.(data); break
     case 'round_start': callbacks.onRoundStart?.(data); break
     case 'round_end': callbacks.onRoundEnd?.(data); break
+    case 'task_plan': callbacks.onTaskPlan?.(data); break
     case 'worker_start': callbacks.onWorkerStart?.(data); break
     case 'worker_done': callbacks.onWorkerDone?.(data); break
     case 'amp_message': callbacks.onAmpMessage?.(data); break

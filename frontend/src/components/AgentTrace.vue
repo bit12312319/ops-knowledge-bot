@@ -7,6 +7,41 @@
       </el-tag>
     </div>
 
+    <!-- 排查任务 DAG（显式任务计划 + 状态 + 依赖解锁） -->
+    <div v-if="taskDag.length" class="task-dag">
+      <div class="dag-header">
+        <h4>排查任务 DAG</h4>
+        <el-tag size="small" type="info">{{ taskDag.length }} 个任务</el-tag>
+      </div>
+      <div v-for="(round, rIdx) in taskRounds" :key="`dag-${rIdx}`" class="dag-round">
+        <div class="dag-round-title">Round {{ round.round + 1 }}</div>
+        <div
+          v-for="t in round.tasks"
+          :key="t.task_id"
+          :class="['dag-task', `dag-${t.status}`]"
+        >
+          <div class="dag-task-line">
+            <el-tag :type="taskStatusType(t.status)" size="small" effect="plain">
+              {{ taskStatusText(t.status) }}
+            </el-tag>
+            <span class="dag-worker">{{ formatWorkerName(t.worker_type) }}</span>
+            <span v-if="t.depends_on?.length" class="dag-deps">
+              <el-tag
+                v-for="d in t.depends_on"
+                :key="d"
+                size="small"
+                type="info"
+                effect="plain"
+              >依赖: {{ d }}</el-tag>
+            </span>
+          </div>
+          <div v-if="t.status === 'skipped' && t.skipped_reason" class="dag-reason">
+            ⚠️ {{ t.skipped_reason }}
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 按 Round 分组 -->
     <div v-if="rounds.length" class="round-list">
       <div v-for="(round, rIdx) in rounds" :key="rIdx" class="round-group">
@@ -105,11 +140,11 @@
       <p>{{ truncate(finalAnswer, 300) }}</p>
     </div>
 
-    <!-- 降级提示 -->
+    <!-- 降级提示（依赖跳过 + 执行失败两类来源） -->
     <div v-if="degradedWorkers?.length" class="degraded-banner">
       <el-alert
         title="部分服务降级"
-        :description="`以下 Worker 执行失败，已跳过：${degradedWorkers.join(', ')}`"
+        :description="`以下 Worker 未执行或执行失败：${degradedWorkers.join(', ')}`"
         type="warning"
         :closable="false"
         show-icon
@@ -124,6 +159,7 @@ import { Loading, CircleCheckFilled } from '@element-plus/icons-vue'
 
 const props = defineProps({
   workers: { type: Array, default: () => [] },
+  taskDag: { type: Array, default: () => [] },
   protocolMessages: { type: Array, default: () => [] },
   finalAnswer: { type: String, default: '' },
   degradedWorkers: { type: Array, default: () => [] },
@@ -151,6 +187,41 @@ const rounds = computed(() => {
   return groups
 })
 
+// 排查任务 DAG：按 round 分组（task_plan 按轮序推来，天然有序）
+const taskRounds = computed(() => {
+  const groups = []
+  let current = null
+  for (const t of props.taskDag) {
+    const r = t.round ?? 0
+    if (!current || r !== current.round) {
+      current = { round: r, tasks: [] }
+      groups.push(current)
+    }
+    current.tasks.push(t)
+  }
+  return groups
+})
+
+function taskStatusText(status) {
+  return {
+    pending: '待执行',
+    in_progress: '执行中',
+    completed: '已完成',
+    failed: '失败',
+    skipped: '已跳过',
+  }[status] || status
+}
+
+function taskStatusType(status) {
+  return {
+    pending: 'info',
+    in_progress: 'primary',
+    completed: 'success',
+    failed: 'danger',
+    skipped: 'warning',
+  }[status] || 'info'
+}
+
 function formatWorkerName(name) {
   const map = {
     metrics: 'Worker 1: 指标分析',
@@ -159,6 +230,7 @@ function formatWorkerName(name) {
     change: 'Worker 4: 变更审查',
     history: 'Worker 5: 历史案例',
     topology: 'Worker 6: 资源拓扑',
+    alert: 'Worker 7: 告警分析',
     supervisor: 'Supervisor 编排',
   }
   return map[name] || name
@@ -195,6 +267,93 @@ function truncate(text, maxLen) {
   font-weight: 600;
   color: #303133;
   margin: 0;
+}
+
+/* 排查任务 DAG 视图 */
+.task-dag {
+  margin-bottom: 16px;
+  padding: 12px;
+  background: #f8f8ff;
+  border: 1px solid #e4e7ed;
+  border-radius: 8px;
+}
+
+.dag-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.dag-header h4 {
+  font-size: 13px;
+  font-weight: 600;
+  color: #303133;
+  margin: 0;
+}
+
+.dag-round {
+  margin-bottom: 8px;
+}
+
+.dag-round:last-child {
+  margin-bottom: 0;
+}
+
+.dag-round-title {
+  font-size: 11px;
+  color: #909399;
+  margin-bottom: 4px;
+}
+
+.dag-task {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: #fff;
+  margin-bottom: 4px;
+  border-left: 3px solid #dcdfe6;
+}
+
+.dag-task-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.dag-worker {
+  font-size: 12px;
+  font-weight: 500;
+  color: #303133;
+}
+
+.dag-deps {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.dag-reason {
+  font-size: 11px;
+  color: #b88230;
+}
+
+.dag-in_progress {
+  border-left-color: #409eff;
+}
+
+.dag-completed {
+  border-left-color: #67c23a;
+}
+
+.dag-failed {
+  border-left-color: #f56c6c;
+}
+
+.dag-skipped {
+  border-left-color: #e6a23c;
 }
 
 .worker-list {

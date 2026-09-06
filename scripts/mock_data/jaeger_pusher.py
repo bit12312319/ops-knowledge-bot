@@ -19,21 +19,21 @@ def push_trace(
     spans: list[dict],
     trace_id: str | None = None,
 ) -> bool:
-    """Push a trace to Jaeger via OTLP/HTTP.
+    """通过 OTLP/HTTP 协议向 Jaeger 推送一条链路追踪（Trace）。
 
     Args:
-        service_name: Service name
-        spans: List of span dicts with keys:
-            - span_name (str): operation name
-            - start_ns (int): start time in nanoseconds
-            - duration_ns (int): duration in nanoseconds
-            - parent_span_id (str | None): parent span hex ID
-            - status_code (int): 0=unset, 1=ok, 2=error
-            - attributes (dict | None): span attributes
-        trace_id: Optional trace ID, auto-generated if omitted
+        service_name: 服务名称
+        spans: Span 字典列表，每个字典包含以下键：
+            - span_name (str): 操作名称
+            - start_ns (int): 开始时间（纳秒）
+            - duration_ns (int): 持续时间（纳秒）
+            - parent_span_id (str | None): 父 Span 的十六进制 ID
+            - status_code (int): 状态码，0=未设置，1=正常，2=错误
+            - attributes (dict | None): Span 属性（键值对）
+        trace_id: 可选，Trace ID，若不提供则自动生成
 
     Returns:
-        True if push succeeded (HTTP 200), False otherwise.
+        推送成功（HTTP 200）返回 True，否则返回 False。
     """
     trace_id = trace_id or _rand_hex(16)
 

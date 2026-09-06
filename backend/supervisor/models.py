@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 class WorkerAssignment(BaseModel):
     """单个 Worker 调度指令"""
-    worker_type: str = Field(description="Worker 类型：metrics | logs | trace | change | history | topology")
+    worker_type: str = Field(description="Worker 类型：metrics | logs | trace | change | history | topology | alert")
     instruction: str = Field(description="给该 Worker 的具体查询指令，含时间窗口、服务名等上下文")
 
 
@@ -100,6 +100,23 @@ def _add_degraded_workers(current: list | None, new: list | None) -> list:
     return list(dict.fromkeys((current or []) + (new or [])))
 
 
+def _upsert_task_dag(current: list | None, new: list | None) -> list:
+    """task_dag 按 task_id 深合并的 upsert reducer；new 为 None 重置（新查询开始）。
+
+    深合并（非整体替换）：worker_executor 写 completed/failed 时只返回 {task_id, status}，
+    靠合并保留 router 计划里写的 depends_on / skipped_reason。
+    同 task_id 每轮唯一写者（router 写 pending/skipped，对应 executor 写 completed/failed），
+    合并对同 key 幂等覆盖、对不同 key union，可交换可结合，与并行执行顺序无关。
+    """
+    if new is None:
+        return []
+    merged = {t.get("task_id"): t for t in (current or []) if t.get("task_id")}
+    for t in (new or []):
+        if t.get("task_id"):
+            merged[t["task_id"]] = {**merged.get(t["task_id"], {}), **t}
+    return list(merged.values())
+
+
 class SupervisorState(TypedDict):
     messages: Annotated[List[BaseMessage], add_messages]
     user_query: str
@@ -113,14 +130,17 @@ class SupervisorState(TypedDict):
     change_result: Optional[str]
     history_result: Optional[str]
     topology_result: Optional[str]
+    alert_result: Optional[str]
     metrics_available: bool
     logs_available: bool
     trace_available: bool
     change_available: bool
     history_available: bool
     topology_available: bool
+    alert_available: bool
     final_answer: Optional[str]
     degraded_workers: Annotated[list, _add_degraded_workers]
+    task_dag: Annotated[list, _upsert_task_dag]     # 排查任务 DAG：每轮计划（pending/skipped）+ 执行态（completed/failed）
     anomaly_time_range: Optional[str] # 异常时间窗口 从指标或者日志woker里面抽取 让路由读  不用把全天的时间翻一遍 什么时候出的事
     fault_service: Optional[str]      # 故障服务名 从链路或日志的服务名里面抽取 哪个服务出的事情
     change_time_window: Optional[str] #代码变更时间窗口 那段时间有人改过代码吗

@@ -96,8 +96,8 @@ class RetrievalPipeline:
 
     def __init__(
         self,
-        sparse_retriever,
-        dense_retriever,
+        sparse_retriever, #稀疏检索
+        dense_retriever,  #稠密检索
         reranker=None,
         config: Optional[RetrievalConfig] = None,
     ):

@@ -32,7 +32,7 @@ logging.getLogger("uvicorn.access").addFilter(MetricsFilter())
 
 app = FastAPI(title="运维知识库助手", version="0.1.0")
 
-# CORS（本地 Demo 用 * 即可；allow_credentials=True 与 * 冲突，已移除 credentials）
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -122,6 +122,207 @@ async def _sse_events(graph_gen, heartbeat_gen=None):
             yield item
 
 
+async def _graph_sse_events(graph, initial_state, config, start_payload):
+    """共享图 SSE 事件流：start → on_chain_* 事件映射 → 流后 aget_state 补 approval_pending → end。
+
+    chat_stream（问答）与告警触发端点（主动排查）共用同一套事件推送逻辑，
+    含 GraphInterrupt 静默处理与 HITL approval_pending 补发。差异只在 start 载荷：
+      - chat:   {"type":"start","source":"chat","query":...,"conversation_id":...}
+      - alert:  {"type":"start","source":"alert","alert":{...摘要...},"conversation_id":...}
+    """
+    try:
+        yield {
+            "event": "start",
+            "data": json.dumps(start_payload, ensure_ascii=False),
+        }
+
+        async for event in graph.astream_events(initial_state, config=config, version="v2"):
+            event_type = event.get("event", "")
+
+            if event_type == "on_chain_start":
+                name = event.get("name", "")
+                if name == "memory_recall":
+                    yield {
+                        "event": "memory_recall",
+                        "data": json.dumps({"type": "memory_recall"}, ensure_ascii=False),
+                    }
+                elif name == "worker_executor":
+                    input_data = event.get("data", {}).get("input", {})
+                    yield {
+                        "event": "worker_start",
+                        "data": json.dumps({
+                            "type": "worker_start",
+                            "name": input_data.get("worker_type", name),
+                            "round": input_data.get("round", 0),
+                            "instruction": input_data.get("instruction", ""),
+                        }, ensure_ascii=False),
+                    }
+                    logger.info(f"Worker started: {input_data.get('worker_type', name)} (Round {input_data.get('round', 0)})")
+                elif name == "supervisor_router":
+                    input_data = event.get("data", {}).get("input", {})
+                    yield {
+                        "event": "round_start",
+                        "data": json.dumps({
+                            "type": "round_start",
+                            "round": input_data.get("round", 0),
+                        }, ensure_ascii=False),
+                    }
+                    logger.info(f"Round {input_data.get('round', 0)} started")
+
+            elif event_type == "on_chain_end":
+                name = event.get("name", "")
+                output = event.get("data", {}).get("output", {})
+
+                if name == "worker_executor" and output:
+                    input_data = event.get("data", {}).get("input", {})
+                    # Determine worker_type from the output keys
+                    worker_type = None
+                    for k in ["metrics_result", "logs_result", "trace_result",
+                              "change_result", "history_result", "topology_result",
+                              "alert_result"]:
+                        if k in output:
+                            worker_type = k.replace("_result", "")
+                            break
+                    # Fallback: get worker_type from input
+                    if not worker_type:
+                        worker_type = input_data.get("worker_type", "unknown")
+
+                    analysis = ""
+                    for k in ["metrics_result", "logs_result", "trace_result",
+                              "change_result", "history_result", "topology_result",
+                              "alert_result"]:
+                        if k in output and output[k]:
+                            analysis = output[k]
+                            break
+                    if not analysis:
+                        analysis = output.get("analysis", str(output))
+
+                    # 任务 DAG：worker_executor 完成时写回 task_dag[0].status（completed/failed）
+                    task_dag = output.get("task_dag") or []
+                    task_status = task_dag[0].get("status", "completed") if task_dag else "completed"
+
+                    yield {
+                        "event": "worker_done",
+                        "data": json.dumps({
+                            "type": "worker_done",
+                            "name": worker_type,
+                            "round": input_data.get("round", 0),  # 与 worker_start 同源，前端双重匹配
+                            "output": analysis if isinstance(analysis, str) else str(analysis),
+                            "result_key": f"{worker_type}_result" if worker_type else name,
+                            "status": task_status,
+                        }, ensure_ascii=False),
+                    }
+                    logger.info(f"Worker done: {worker_type}")
+
+                elif name == "supervisor_router" and output:
+                    decision = output.get("supervisor_decision", {})
+                    yield {
+                        "event": "round_end",
+                        "data": json.dumps({
+                            "type": "round_end",
+                            "reasoning": decision.get("reasoning", "") if isinstance(decision, dict) else "",
+                        }, ensure_ascii=False),
+                    }
+                    # 排查任务 DAG：router 写完计划后推给前端（pending/skipped 基底）。
+                    # 时序上 task_plan 一定先于 worker_start，前端先拿计划再叠加执行态，无竞态。
+                    task_dag = output.get("task_dag") or []
+                    if task_dag:
+                        yield {
+                            "event": "task_plan",
+                            "data": json.dumps({
+                                "type": "task_plan",
+                                "round": output.get("round", 0),
+                                "tasks": task_dag,
+                            }, ensure_ascii=False),
+                        }
+
+                elif name == "summary" and output:
+                    final_answer = output.get("final_answer", "")
+                    if final_answer:
+                        yield {
+                            "event": "final_answer",
+                            "data": json.dumps({
+                                "type": "final_answer",
+                                "content": final_answer,
+                                "degraded_workers": event.get("data", {}).get("input", {}).get("degraded_workers") or [],
+                            }, ensure_ascii=False),
+                        }
+
+                elif name == "action_execute" and output:
+                    # 低风险动作自动执行：action_execute 节点正常结束（medium/high 会 interrupt，
+                    # 不产生 on_chain_end）。必须把 action_result + execution_mode 推给前端，
+                    # 否则 [自动执行（低风险）]…恢复验证 这段结果在初始流里静默丢失。
+                    action_result = output.get("action_result")
+                    if action_result:
+                        yield {
+                            "event": "action_result",
+                            "data": json.dumps({
+                                "type": "action_result",
+                                "content": action_result,
+                                "execution_mode": output.get("execution_mode"),  # auto/approved/None(拒绝)
+                            }, ensure_ascii=False),
+                        }
+                        logger.info("action_result 推送（execution_mode=%s）", output.get("execution_mode"))
+
+                elif name == "signal_extract" and output:
+                    # AMP 消息链：signal_extract 产出 protocol_messages → 推给前端渲染
+                    msgs = output.get("protocol_messages") or []
+                    if msgs:
+                        yield {
+                            "event": "amp_message",
+                            "data": json.dumps({
+                                "type": "amp_message",
+                                "messages": msgs,
+                            }, ensure_ascii=False),
+                        }
+
+                elif name == "memory_extract" and output:
+                    summary = output.get("conversation_summary", "")
+                    yield {
+                        "event": "memory_extract",
+                        "data": json.dumps({
+                            "type": "memory_extract",
+                            "summary": summary,
+                        }, ensure_ascii=False),
+                    }
+
+    except GraphInterrupt:
+        # 图在 action_execute 冻结等待审批：静默结束，由下方 aget_state 检查补发事件
+        pass
+    except Exception as e:
+        logger.error(f"Graph execution error: {e}", exc_info=True)
+        yield {
+            "event": "error",
+            "data": json.dumps({
+                "type": "error",
+                "message": "诊断过程出错，请稍后重试",
+            }, ensure_ascii=False),
+        }
+
+    # 流结束后检查是否有挂起的审批（interrupt 静默结束时不抛异常）
+    snapshot = await graph.aget_state(config)
+    pending = None
+    try:
+        if snapshot.next and snapshot.tasks:
+            interrupts = snapshot.tasks[0].interrupts
+            if interrupts:
+                pending = interrupts[0].value
+    except Exception:
+        pending = None
+    if pending:
+        approval = dict(pending)
+        approval["type"] = "approval_pending"
+        yield {
+            "event": "approval_pending",
+            "data": json.dumps(approval, ensure_ascii=False),
+        }
+
+    yield {
+        "event": "end",
+        "data": json.dumps({"type": "end"}, ensure_ascii=False),
+    }
+
+
 @app.post("/api/chat/stream")
 async def chat_stream(payload: dict = Body(...)):
     """SSE 流式聊天 —— 实时推送 Supervisor 和 Worker 的执行过程"""
@@ -136,188 +337,170 @@ async def chat_stream(payload: dict = Body(...)):
         graph = await get_graph()
         thread_id = conversation_id
         config = {"configurable": {"thread_id": thread_id}}
-
         initial_state = _build_initial_state(query, conversation_id=thread_id)
-
-        async def run_graph():
-            try:
-                yield {
-                    "event": "start",
-                    "data": json.dumps(
-                        {"type": "start", "query": query, "conversation_id": conversation_id},
-                        ensure_ascii=False,
-                    ),
-                }
-
-                async for event in graph.astream_events(initial_state, config=config, version="v2"):
-                    event_type = event.get("event", "")
-
-                    if event_type == "on_chain_start":
-                        name = event.get("name", "")
-                        if name == "memory_recall":
-                            yield {
-                                "event": "memory_recall",
-                                "data": json.dumps({"type": "memory_recall"}, ensure_ascii=False),
-                            }
-                        elif name == "worker_executor":
-                            input_data = event.get("data", {}).get("input", {})
-                            yield {
-                                "event": "worker_start",
-                                "data": json.dumps({
-                                    "type": "worker_start",
-                                    "name": input_data.get("worker_type", name),
-                                    "round": input_data.get("round", 0),
-                                    "instruction": input_data.get("instruction", ""),
-                                }, ensure_ascii=False),
-                            }
-                            logger.info(f"Worker started: {input_data.get('worker_type', name)} (Round {input_data.get('round', 0)})")
-                        elif name == "supervisor_router":
-                            input_data = event.get("data", {}).get("input", {})
-                            yield {
-                                "event": "round_start",
-                                "data": json.dumps({
-                                    "type": "round_start",
-                                    "round": input_data.get("round", 0),
-                                }, ensure_ascii=False),
-                            }
-                            logger.info(f"Round {input_data.get('round', 0)} started")
-
-                    elif event_type == "on_chain_end":
-                        name = event.get("name", "")
-                        output = event.get("data", {}).get("output", {})
-
-                        if name == "worker_executor" and output:
-                            input_data = event.get("data", {}).get("input", {})
-                            # Determine worker_type from the output keys
-                            worker_type = None
-                            for k in ["metrics_result", "logs_result", "trace_result",
-                                      "change_result", "history_result", "topology_result"]:
-                                if k in output:
-                                    worker_type = k.replace("_result", "")
-                                    break
-                            # Fallback: get worker_type from input
-                            if not worker_type:
-                                worker_type = input_data.get("worker_type", "unknown")
-
-                            analysis = ""
-                            for k in ["metrics_result", "logs_result", "trace_result",
-                                      "change_result", "history_result", "topology_result"]:
-                                if k in output and output[k]:
-                                    analysis = output[k]
-                                    break
-                            if not analysis:
-                                analysis = output.get("analysis", str(output))
-
-                            yield {
-                                "event": "worker_done",
-                                "data": json.dumps({
-                                    "type": "worker_done",
-                                    "name": worker_type,
-                                    "round": input_data.get("round", 0),  # 与 worker_start 同源，前端双重匹配
-                                    "output": analysis if isinstance(analysis, str) else str(analysis),
-                                    "result_key": f"{worker_type}_result" if worker_type else name,
-                                }, ensure_ascii=False),
-                            }
-                            logger.info(f"Worker done: {worker_type}")
-
-                        elif name == "supervisor_router" and output:
-                            decision = output.get("supervisor_decision", {})
-                            yield {
-                                "event": "round_end",
-                                "data": json.dumps({
-                                    "type": "round_end",
-                                    "reasoning": decision.get("reasoning", "") if isinstance(decision, dict) else "",
-                                }, ensure_ascii=False),
-                            }
-
-                        elif name == "summary" and output:
-                            final_answer = output.get("final_answer", "")
-                            if final_answer:
-                                yield {
-                                    "event": "final_answer",
-                                    "data": json.dumps({
-                                        "type": "final_answer",
-                                        "content": final_answer,
-                                        "degraded_workers": event.get("data", {}).get("input", {}).get("degraded_workers") or [],
-                                    }, ensure_ascii=False),
-                                }
-
-                        elif name == "action_execute" and output:
-                            # 低风险动作自动执行：action_execute 节点正常结束（medium/high 会 interrupt，
-                            # 不产生 on_chain_end）。必须把 action_result + execution_mode 推给前端，
-                            # 否则 [自动执行（低风险）]…恢复验证 这段结果在初始流里静默丢失。
-                            action_result = output.get("action_result")
-                            if action_result:
-                                yield {
-                                    "event": "action_result",
-                                    "data": json.dumps({
-                                        "type": "action_result",
-                                        "content": action_result,
-                                        "execution_mode": output.get("execution_mode"),  # auto/approved/None(拒绝)
-                                    }, ensure_ascii=False),
-                                }
-                                logger.info("action_result 推送（execution_mode=%s）", output.get("execution_mode"))
-
-                        elif name == "signal_extract" and output:
-                            # AMP 消息链：signal_extract 产出 protocol_messages → 推给前端渲染
-                            msgs = output.get("protocol_messages") or []
-                            if msgs:
-                                yield {
-                                    "event": "amp_message",
-                                    "data": json.dumps({
-                                        "type": "amp_message",
-                                        "messages": msgs,
-                                    }, ensure_ascii=False),
-                                }
-
-                        elif name == "memory_extract" and output:
-                            summary = output.get("conversation_summary", "")
-                            yield {
-                                "event": "memory_extract",
-                                "data": json.dumps({
-                                    "type": "memory_extract",
-                                    "summary": summary,
-                                }, ensure_ascii=False),
-                            }
-
-            except GraphInterrupt:
-                # 图在 action_execute 冻结等待审批：静默结束，由下方 aget_state 检查补发事件
-                pass
-            except Exception as e:
-                logger.error(f"Graph execution error: {e}", exc_info=True)
-                yield {
-                    "event": "error",
-                    "data": json.dumps({
-                        "type": "error",
-                        "message": "诊断过程出错，请稍后重试",
-                    }, ensure_ascii=False),
-                }
-
-            # 流结束后检查是否有挂起的审批（interrupt 静默结束时不抛异常）
-            snapshot = await graph.aget_state(config)
-            pending = None
-            try:
-                if snapshot.next and snapshot.tasks:
-                    interrupts = snapshot.tasks[0].interrupts
-                    if interrupts:
-                        pending = interrupts[0].value
-            except Exception:
-                pending = None
-            if pending:
-                payload = dict(pending)
-                payload["type"] = "approval_pending"
-                yield {
-                    "event": "approval_pending",
-                    "data": json.dumps(payload, ensure_ascii=False),
-                }
-
-            yield {
-                "event": "end",
-                "data": json.dumps({"type": "end"}, ensure_ascii=False),
-            }
-
+        start_payload = {
+            "type": "start", "source": "chat",
+            "query": query, "conversation_id": conversation_id,
+        }
         heartbeat_gen = _heartbeat_events()
-        async for item in _sse_events(run_graph(), heartbeat_gen):
+        async for item in _sse_events(
+            _graph_sse_events(graph, initial_state, config, start_payload),
+            heartbeat_gen,
+        ):
+            yield item
+
+    return EventSourceResponse(event_generator())
+
+
+# ═══════════════════════════════════════════════════════════
+# 告警触发（Alertmanager webhook）—— 主动排查入口
+# ═══════════════════════════════════════════════════════════
+
+def _extract_first_alert(payload: dict) -> dict | None:
+    """从 Alertmanager v2 webhook 载荷中提取首条告警；缺 alertname 返回 None（→ 400）。
+
+    兼容两种载荷形态：
+      - 标准 webhook：{"alerts": [{labels, annotations, startsAt, ...}, ...]}
+      - 单条告警：直接把 payload 当告警对象
+    """
+    alerts = payload.get("alerts")
+    alert = alerts[0] if isinstance(alerts, list) and alerts else payload
+    labels = alert.get("labels") or {}
+    if not labels.get("alertname"):
+        return None
+    return alert
+
+
+def _alert_fingerprint(alert: dict) -> str:
+    """告警去重指纹：md5(alertname|service|instance|startsAt)。
+
+    同指纹的重复告警复用同一 thread_id → 续跑同一线程，天然去重 + 历史延续。
+    """
+    import hashlib
+
+    labels = alert.get("labels") or {}
+    service = (labels.get("service") or labels.get("service_name") or "")
+    instance = labels.get("instance") or ""
+    starts = alert.get("startsAt") or ""
+    return hashlib.md5(
+        f"{labels.get('alertname', '')}|{service}|{instance}|{starts}".encode("utf-8")
+    ).hexdigest()[:16]
+
+
+def _build_alert_initial_state(alert: dict, conversation_id: str) -> SupervisorState:
+    """把告警转成 Supervisor 初始 State —— 对齐 _build_initial_state，差异在信号预填。
+
+    - 同样先清空 call_log + msg_registry（防跨查询残留污染证据链）；
+    - user_query 用"[告警触发]"前缀，让 router 识别主动排查场景（ROUTER_PROMPT 有对应策略）；
+    - fault_service 从 labels.service/service_name 经校验屏障 normalize 提取（未命中→None，交给 signal_extract 后续发现）；
+    - anomaly_time_range 从 startsAt 推导 start~start+10min，过 is_valid_time_range 才写；
+    - change_time_window 不预填（None，由排查过程发现）；
+    - 刻意不写 conversation_summary（同 _build_initial_state D10 注释）。
+    """
+    from datetime import datetime, timedelta
+
+    from backend.amp.call_log import call_log
+    from backend.supervisor.service_registry import (
+        clear_msg_registry, normalize_service_name, is_valid_time_range,
+    )
+
+    call_log.clear()
+    clear_msg_registry()
+
+    labels = alert.get("labels") or {}
+    alertname = labels.get("alertname", "")
+    severity = labels.get("severity", "")
+    service_raw = labels.get("service") or labels.get("service_name") or ""
+    starts_at = alert.get("startsAt") or ""
+
+    service = normalize_service_name(service_raw)
+    time_range = None
+    if starts_at:
+        try:
+            start_dt = datetime.fromisoformat(starts_at.replace("Z", "+00:00"))
+            end_dt = start_dt + timedelta(minutes=10)
+            candidate = f"{start_dt.strftime('%H:%M')}-{end_dt.strftime('%H:%M')}"
+            if is_valid_time_range(candidate):
+                time_range = candidate
+        except Exception:
+            time_range = None
+
+    query = (
+        f"[告警触发] {alertname} 命中 {service_raw or '未知服务'}，"
+        f"级别 {severity or '未知'}，触发于 {starts_at or '未知时间'}。"
+        f"请主动排查根因与影响范围。"
+    )
+
+    return {
+        "messages": [HumanMessage(content=query)],
+        "user_query": query,
+        "conversation_id": conversation_id,
+        "recalled_memories": None,
+        "worker_type": None,
+        "metrics_result": None,
+        "logs_result": None,
+        "trace_result": None,
+        "change_result": None,
+        "history_result": None,
+        "topology_result": None,
+        "alert_result": None,
+        "metrics_available": False,
+        "logs_available": False,
+        "trace_available": False,
+        "change_available": False,
+        "history_available": False,
+        "topology_available": False,
+        "alert_available": False,
+        "final_answer": None,
+        "degraded_workers": None,
+        "task_dag": None,
+        "anomaly_time_range": time_range,
+        "fault_service": service,
+        "change_time_window": None,
+        "round": -1,
+        "round_results": None,
+        "protocol_messages": None,
+        "supervisor_decision": None,
+        "instruction": None,
+    }
+
+
+@app.post("/api/alerts/trigger")
+async def alerts_trigger(payload: dict = Body(...)):
+    """告警触发主动排查（SSE）—— Alertmanager webhook 接入点。
+
+    告警进来 → 转成 Supervisor 初始 State（信号预填）→ 复用共享 SSE 事件流
+    （_graph_sse_events），与 /api/chat/stream 差异仅在 start 载荷 source=alert。
+    排查也可能产出高危动作 → 同一 /api/chat/resume 审批，机制零新增。
+    """
+    alert = _extract_first_alert(payload)
+    if alert is None:
+        return JSONResponse({"error": "payload missing alertname"}, status_code=400)
+
+    conversation_id = payload.get("conversation_id") or _alert_fingerprint(alert)
+    labels = alert.get("labels") or {}
+    service_raw = labels.get("service") or labels.get("service_name") or labels.get("alertname", "")
+
+    async def event_generator():
+        graph = await get_graph()
+        thread_id = conversation_id
+        config = {"configurable": {"thread_id": thread_id}}
+        initial_state = _build_alert_initial_state(alert, conversation_id=thread_id)
+        start_payload = {
+            "type": "start", "source": "alert",
+            "alert": {
+                "alertname": labels.get("alertname", ""),
+                "severity": labels.get("severity", ""),
+                "service": service_raw,
+                "startsAt": alert.get("startsAt", ""),
+            },
+            "conversation_id": conversation_id,
+        }
+        heartbeat_gen = _heartbeat_events()
+        async for item in _sse_events(
+            _graph_sse_events(graph, initial_state, config, start_payload),
+            heartbeat_gen,
+        ):
             yield item
 
     return EventSourceResponse(event_generator())
@@ -349,17 +532,20 @@ def _build_initial_state(query: str, conversation_id: str = "") -> SupervisorSta
         "change_result": None,
         "history_result": None,
         "topology_result": None,
+        "alert_result": None,
         "metrics_available": False,
         "logs_available": False,
         "trace_available": False,
         "change_available": False,
         "history_available": False,
         "topology_available": False,
+        "alert_available": False,
         "final_answer": None,
         # 这些是 reducer 通道（round: max / round_results、degraded_workers: add）。
         # 传 None / -1 触发对应 reducer 的重置分支，清掉 checkpointer 里上个查询的残留，
         # 否则 max(旧,0)=旧、旧值+[]=旧值，轮次与结果摘要会跨查询累积（延续会话反复"全部未分发"）
         "degraded_workers": None,      # _add_degraded_workers: None → []
+        "task_dag": None,              # _upsert_task_dag: None → []（排查任务 DAG 重置）
         "anomaly_time_range": None,
         "fault_service": None,
         "change_time_window": None,
