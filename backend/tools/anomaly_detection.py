@@ -1,4 +1,4 @@
-"""确定性时序异常检测 —— 3-Sigma / EWMA / MAD 三算法投票 + 偏离分级。
+"""确定性时序异常检测 —— 3-Sigma / EWMA / MAD 三算法投票 + 偏离分级 + 告警指纹去重。
 
 纯标准库，无第三方依赖（不引 numpy/sklearn）。
 
@@ -11,6 +11,9 @@
 - severity 按片段内最大偏离 z 分级：>5 critical / >4 high / >3 medium / else low
   （分数分级思想对齐参考项目，阈值抽成常量便于按数据分布重标定）。
 """
+
+import hashlib
+import time
 
 # 偏离分级阈值（z-score）。z 无单位，只依赖分布形态，可按实测重新标定。
 SEVERITY_CRITICAL = 5.0
@@ -157,3 +160,38 @@ def detect_segments(values, window: int = 10, sigma: float = 3.0,
         peak = round(max(z_arr[s:e], default=0.0), 3)
         segs.append({"start": s, "end": e, "peak_z": peak, "severity": severity_for(peak)})
     return segs
+
+
+class FingerprintWindow:
+    """告警指纹去重：同一 key（如 服务+指标 标签）在窗口内重复命中只算一次。
+
+    对齐参考项目 monitor_agent 的 AlertFingerprint 思想——防同一异常被重复上报成告警风暴。
+    key 建议用 repr(sorted(labels.items()))；now 可注入以便确定性测试。
+    """
+
+    def __init__(self, window_seconds: float = 300.0):
+        self._window = window_seconds
+        self._seen: dict[str, float] = {}
+
+    def _key(self, parts) -> str:
+        if isinstance(parts, dict):
+            parts = sorted(parts.items())
+        else:
+            parts = sorted(parts)
+        return hashlib.md5(repr(parts).encode("utf-8")).hexdigest()
+
+    def check_and_mark(self, parts, now: float | None = None) -> bool:
+        """返回 True 表示窗口内重复（应抑制）；首次/超窗则记录并返回 False。"""
+        now = time.time() if now is None else now
+        key = self._key(parts)
+        last = self._seen.get(key)
+        if last is not None and now - last < self._window:
+            return True
+        self._seen[key] = now
+        self._cleanup(now)
+        return False
+
+    def _cleanup(self, now: float) -> None:
+        expired = [k for k, v in self._seen.items() if now - v >= self._window]
+        for k in expired:
+            del self._seen[k]

@@ -10,6 +10,7 @@ from backend.tools.anomaly_detection import (
     detect_mad,
     vote_counts,
     detect_segments,
+    FingerprintWindow,
 )
 
 
@@ -59,3 +60,24 @@ def test_severity_for_boundaries():
     assert severity_for(4.5) == "high"
     assert severity_for(3.5) == "medium"
     assert severity_for(2.0) == "low"
+
+
+def test_fingerprint_window_dedup_within_window():
+    fp = FingerprintWindow(window_seconds=300)
+    labels = {"app": "inventory-service"}
+    assert fp.check_and_mark(labels, now=1_000.0) is False   # 首次：放行
+    assert fp.check_and_mark(labels, now=1_150.0) is True    # 窗口内(<300s)：抑制
+    assert fp.check_and_mark(labels, now=1_250.0) is True    # 仍 <300s：抑制
+
+
+def test_fingerprint_window_expires_after_window():
+    fp = FingerprintWindow(window_seconds=300)
+    labels = {"app": "inventory-service"}
+    assert fp.check_and_mark(labels, now=1_000.0) is False
+    assert fp.check_and_mark(labels, now=1_000.0 + 300.0) is False  # 恰好过窗：放行
+
+
+def test_fingerprint_window_distinct_keys_no_crosstalk():
+    fp = FingerprintWindow(window_seconds=300)
+    assert fp.check_and_mark({"app": "inventory-service"}, now=1_000.0) is False
+    assert fp.check_and_mark({"app": "payment-service"}, now=1_200.0) is False  # 不同服务不误伤
