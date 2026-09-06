@@ -18,6 +18,7 @@ from backend.supervisor.models import (
     ActionProposal,
 )
 from backend.supervisor.service_registry import normalize_service_name, is_valid_time_range
+from backend.supervisor.task_planner import build_task_plan
 # 模块级导入便于测试 monkeypatch（批准/拒绝/自动执行路径直接替换这些函数）
 from backend.tools.deployment_tool import ACTION_RISK
 from backend.supervisor.action_executor import (
@@ -45,6 +46,7 @@ async def summary_node(state: SupervisorState) -> dict:
         "change_result": ("change_agent", state.get("change_available", False)),
         "history_result": ("history_agent", state.get("history_available", False)),
         "topology_result": ("topology_agent", state.get("topology_available", False)),
+        "alert_result": ("alert_agent", state.get("alert_available", False)),
     }
 
     # 注意：不做"全部 Worker 为空就返回数据不足"的早退。
@@ -282,6 +284,14 @@ async def action_propose_node(state: SupervisorState) -> dict:
         logger.warning("动作提案无效，视为无动作: %s", d)
         return {"proposed_action": None}
     d["risk_level"] = ACTION_RISK[d["action_type"]]  # 风险确定性覆盖，不靠 LLM
+    # HITL 硬化：审批载荷附 dry-run 字段级预演 + 拓扑爆炸半径（均只读，失败不阻塞提案）
+    try:
+        from backend.tools.deployment_tool import dry_run_action
+        d["dry_run"] = dry_run_action(d)
+        from backend.tools.graph_store import analyze_impact
+        d["blast_radius"] = analyze_impact(d["target_service"])
+    except Exception as e:  # noqa: BLE001 - 预览增强失败不应让整个提案挂掉
+        logger.warning("审批预览增强失败（不阻塞提案）: %s", e)
     return {"proposed_action": d}
 
 
@@ -463,6 +473,7 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
     has_work = any(state.get(k) for k in (
         "metrics_available", "logs_available", "trace_available",
         "change_available", "history_available", "topology_available",
+        "alert_available",
     ))
     round_history = [] if not has_work else (state.get("round_results") or [])
 
@@ -522,6 +533,23 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
         logger.warning("本轮无任何 Worker 即 summarize，按规则兜底派发默认 Worker")
         decision = await _fallback_decision(user_query, current_round, "LLM 在本轮无 Worker 数据时误判为汇总")
 
+    # 宁多勿省（面试/工程要点）：真实运维排查最少跑满 3 轮（round 0/1/2 都必须派发）。
+    # 已派发 Worker 后 LLM 提前 summarize，本质是"线索不足想收工"——宁可多花 token 深挖，
+    # 也不能因省 token 漏掉根因。round >= 3 才允许汇总（route_after_decision 的轮数上限兜底）。
+    elif (
+        decision.next_action == "summarize"
+        and has_work
+        and current_round < 3
+    ):
+        logger.warning("第 %d 轮即 summarize，宁多勿省强制再派一轮", current_round)
+        # _fallback_decision 只对 Round 0 返回 call_workers，这里直接构造强制派发决策。
+        # history 有 max_round=0 限制，round>0 时会被路由跳过，实际派 metrics+logs 深挖。
+        decision = SupervisorDecision(
+            next_action="call_workers",
+            workers=DEFAULT_ROUND0_WORKERS,
+            reasoning=f"宁多勿省：LLM 第 {current_round} 轮过早汇总，强制继续排查（最少跑满 3 轮）",
+        )
+
     logger.info(
         "Round %d 决策: %s, workers=%s",
         current_round, decision.next_action,
@@ -534,11 +562,38 @@ async def supervisor_router_node(state: SupervisorState) -> dict:
         for w in decision.workers
     ]
 
-    return {
+    # 排查任务 DAG：把本轮决策的 Worker 计划写成显式任务条目（pending/skipped + 依赖 + 原因）。
+    # 仅 call_workers 才写计划；summarize 决策由 route 直接走汇总，不留 stale pending。
+    # LLM 管"派谁查什么"，规则管"能不能查"——依赖不满足的 Worker 确定性标 skipped。
+    plan_entries: list = []
+    degraded_from_plan: list = []
+    if decision.next_action == "call_workers":
+        plan_entries = build_task_plan(
+            [w.model_dump() for w in decision.workers], state, current_round,
+        )
+        # round>=3 时 route 会强制汇总，本轮计划的 pending 任务永远不会执行——
+        # 直接标 skipped，避免 DAG 出现"标了 pending 却永不执行"的僵尸任务。
+        if current_round >= 3:
+            for entry in plan_entries:
+                if entry["status"] == "pending":
+                    entry["status"] = "skipped"
+                    entry["skipped_reason"] = "已达最大轮次（round>=3），强制汇总，不再派发"
+        # 依赖跳过（真实降级）进 degraded_workers；未知类型是 LLM 拼错，透明展示但不算降级
+        degraded_from_plan = [
+            e["worker_type"] for e in plan_entries
+            if e["status"] == "skipped" and e["degraded"]
+        ]
+
+    ret = {
         "supervisor_decision": decision.model_dump(),
         "round_results": new_summaries,
         "round": current_round,
     }
+    if plan_entries:
+        ret["task_dag"] = plan_entries
+    if degraded_from_plan:
+        ret["degraded_workers"] = degraded_from_plan
+    return ret
 
 
 # ============================================================================
@@ -756,23 +811,34 @@ def route_after_decision(state: SupervisorState) -> str | list[Send]:
         logger.warning("call_workers 但 workers 列表为空，降级汇总")
         return "summary"
 
-    from backend.agents import WORKER_REGISTRY
+    # LLM 结构化决策可能含重复 Worker（幻觉/输出重复）——同一轮重复派发会让两个
+    # 同类型 worker_executor 并行写同一个 result 通道（metrics_result 等是普通通道，
+    # 每步只收一个值），LangGraph 抛 InvalidUpdateError 炸掉整条流。
+    # 确定性去重（保序、保首个），与未知 Worker 过滤同为"垃圾拦在派发之前"。
+    seen: set[str] = set()
+    deduped = []
+    for w in workers:
+        wtype = w.get("worker_type", "")
+        if wtype in seen:
+            logger.warning("本轮重复派发 %s，已去重（保首个）", wtype)
+            continue
+        seen.add(wtype)
+        deduped.append(w)
+    if len(deduped) != len(workers):
+        workers = deduped
 
+    # 排查任务 DAG：计划驱动派发。build_task_plan 把每个 Worker 的依赖检查（blockedBy）
+    # 收敛为确定性 can_start —— 只派 pending；skipped（未知类型/依赖不满足）拦在派发前。
+    # 执行层 worker_executor 保留未知类型的第二道防线（兜底返回降级结果）。
     sends = []
     current_round = state.get("round", 0)
-    for w in workers:
-        wtype = w["worker_type"]
-        # 未知 Worker 类型：派发前过滤，垃圾拦在派发之前（执行层兜底保留为第二道防线）
-        if wtype not in WORKER_REGISTRY:
-            logger.warning("决策含未知 Worker 类型 %s，派发前过滤", wtype)
-            continue
-        # 拓扑强依赖故障服务：未确认服务名时跳过，避免无效查询（硬门槛，非 LLM 自觉）
-        if wtype == "topology" and not state.get("fault_service"):
-            logger.info("fault_service 为空，跳过 topology 查询")
+    for entry, w in zip(build_task_plan(workers, state, current_round), workers):
+        if entry["status"] == "skipped":
+            logger.info("任务 %s 跳过: %s", entry["task_id"], entry["skipped_reason"])
             continue
         sends.append(Send("worker_executor", {
-            "worker_type": wtype,
-            "instruction": w["instruction"],
+            "worker_type": entry["worker_type"],
+            "instruction": w.get("instruction", ""),
             # 带上当前轮次：前端用 (worker_type, round) 唯一定位 Worker 卡片，
             # 否则跨轮同名 Worker（如 Round1/Round2 都有 metrics）会匹配到错误的卡片
             "round": current_round,
@@ -811,7 +877,13 @@ async def worker_executor_node(state: SupervisorState) -> dict:
     agent: BaseAgent | None = WORKER_REGISTRY.get(worker_type)
     if agent is None:
         logger.error(f"未知 Worker 类型: {worker_type}")
-        return {result_key: f"[未知 Worker 类型: {worker_type}]", avail_key: False}
+        return {
+            result_key: f"[未知 Worker 类型: {worker_type}]",
+            avail_key: False,
+            # 任务 DAG：未知类型在执行层兜底标 failed（第二道防线）+ 降级通道
+            "task_dag": [{"task_id": f"{worker_type}:{current_round}", "status": "failed"}],
+            "degraded_workers": [worker_type],
+        }
 
     # call_id 全链路：注入当前 (worker, round) 上下文，BaseTool._run 据此把 call_id
     # 关联到正确的 Worker/轮次（工具层不知道自己在哪个 Worker，由编排层注入）
@@ -826,8 +898,8 @@ async def worker_executor_node(state: SupervisorState) -> dict:
         result = await agent.run(instruction)
 
     analysis = result.get("analysis", "") if isinstance(result, dict) else str(result)
-    logger.info("[Round %d][%s] 完成, %d 字符", current_round, agent.name, len(analysis))
-    return {
+    status = "completed" if isinstance(result, dict) and result.get("status") == "success" else "failed"
+    ret = {
         result_key: analysis,
         avail_key: True,
         # 轮次推进 + 把本轮实际结果写回 round_results：
@@ -835,4 +907,10 @@ async def worker_executor_node(state: SupervisorState) -> dict:
         # 且 router 只能看到"指令"看不到"结果"，无法收敛、反复派发同样的宽泛查询。
         "round": current_round + 1,
         "round_results": [{"round": current_round, "worker": worker_type, "summary": analysis[:300]}],
+        # 任务 DAG：执行完成后标记该任务（deep-merge reducer 保留 router 写的 depends_on）
+        "task_dag": [{"task_id": f"{worker_type}:{current_round}", "status": status}],
     }
+    if status == "failed":
+        ret["degraded_workers"] = [worker_type]
+    logger.info("[Round %d][%s] 完成, %d 字符", current_round, agent.name, len(analysis))
+    return ret
