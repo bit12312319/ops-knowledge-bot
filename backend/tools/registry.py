@@ -10,6 +10,7 @@ from backend.tools.prometheus_tool import (
     get_cpu_usage, get_memory_usage,
 )
 from backend.tools.anomaly_tool import detect_metric_anomaly
+from backend.tools.graph_store import analyze_impact
 from backend.tools.loki_tool import query_loki, query_error_logs
 from backend.tools.jaeger_tool import search_traces, get_trace_detail
 from backend.tools.github_tool import get_recent_commits, get_recent_releases
@@ -168,6 +169,18 @@ async def _get_service_topology() -> dict:
     return load_topology()
 
 
+@tool_action(
+    name="analyze_service_impact",
+    tool_type="local_file",
+    description=(
+        "确定性影响面分析：给定故障服务，BFS 返回其上游可疑候选、下游受影响服务、传播链与 blast（受影响数）。"
+        "影响/传播由算法按依赖图算出，供排查引用与高危动作爆炸半径评估；不下根因判断。"
+    ),
+)
+async def _analyze_service_impact(service: str) -> dict:
+    return analyze_impact(service)
+
+
 # ---------------------------------------------------------------------------
 # 告警中心（Alertmanager）
 # ---------------------------------------------------------------------------
@@ -298,6 +311,7 @@ registry.register(_get_recent_releases)
 # Knowledge & Topology
 registry.register(_search_knowledge_base)
 registry.register(_get_service_topology)
+registry.register(_analyze_service_impact)
 
 # 告警中心（只读，local_file）
 registry.register(_get_active_alerts)
@@ -322,7 +336,9 @@ LOGS_TOOLS     = registry.langchain_tools("query_loki", "query_error_logs")
 TRACE_TOOLS    = registry.langchain_tools("search_jaeger_traces", "get_trace_detail")
 CHANGE_TOOLS   = registry.langchain_tools("get_recent_commits", "get_recent_releases")
 HISTORY_TOOLS  = registry.langchain_tools("search_knowledge_base")
-TOPOLOGY_TOOLS = registry.langchain_tools("get_service_topology", "search_knowledge_base")
+TOPOLOGY_TOOLS = registry.langchain_tools(
+    "get_service_topology", "search_knowledge_base", "analyze_service_impact",
+)
 ALERT_TOOLS    = registry.langchain_tools("get_active_alerts", "get_alerts_by_service")
 
 # 高危写工具分组（供安全断言 + 未来权限层使用）
