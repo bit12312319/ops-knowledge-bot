@@ -58,3 +58,10 @@ def test_action_propose_prompt_has_four_actions():
 
 def test_action_reject_prompt_nonempty():
     assert str(prompts.ACTION_REJECT_PROMPT).strip()
+
+
+def test_metrics_prompt_mentions_anomaly_detector():
+    text = prompts.METRICS_SYSTEM_PROMPT
+    assert "detect_metric_anomaly" in text
+    assert "异常时间窗" in text
+    assert "三算法" in text or "3-Sigma" in text

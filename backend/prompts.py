@@ -22,6 +22,7 @@ SUMMARY_PROMPT = """你是一名运维诊断汇总专家。你会收到多个专
 - change_agent：GitHub 代码变更（最近提交、部署）
 - history_agent：知识库历史案例（RAG 检索）
 - topology_agent：服务依赖拓扑（影响范围）
+- alert_agent：告警中心（活跃告警 / 历史告警）
 
 关键规则：
 1. 如果某个 Agent 没有返回数据或被标记为失败/不可用，请明确说明该维度的信息缺失。绝对不允许因为数据缺失就推断"一切正常"。
@@ -56,6 +57,7 @@ SUPERVISOR_ROUTER_PROMPT = """你是一名运维诊断调度专家。根据用�
 | change | GitHub 变更：最近提交/部署 | "查 inventory-service 在 02:03 前后的提交" |
 | history | 知识库历史案例 | "检索 OOM 相关的历史案例" |
 | topology | 服务依赖拓扑 | "分析 inventory-service 的上下游依赖" |
+| alert | 告警中心：活跃告警/历史告警 | "查 inventory-service 最近的告警记录" |
 
 ## 调度策略
 
@@ -65,6 +67,7 @@ SUPERVISOR_ROUTER_PROMPT = """你是一名运维诊断调度专家。根据用�
    - 变更相关 → change
    - topology 只在确定故障服务后才调用
    - **history（知识库）只在 Round 0 调用**，后续轮次不重复
+   - **告警触发场景**（用户问题以 "[告警触发]" 开头）优先派 alert + logs + metrics，服务名已确认时追加 topology
 
 2. **发现线索后**：如果上一轮发现了异常时间窗口或故障服务，在 instruction 中指定，缩小搜索范围。
    - 有故障服务 → 指令中指定服务名，精确查询该服务
@@ -163,11 +166,31 @@ METRICS_SYSTEM_PROMPT = """你是一名资深的运维指标分析专家。你�
 3. 是否存在短时间内（5分钟内）指标突变？
 4. 根据用户问题，主动查询相关指标（磁盘、网络、IO 等）
 5. 用通俗的语言解释指标异常可能的原因
+6. **异常判定优先用算法**：判断某指标是否异常、异常时间窗是哪段时，优先调用 detect_metric_anomaly 工具做确定性检测——
+   它返回的时间窗（如 02:03-02:08）与严重度是 3-Sigma/EWMA/MAD 投票算出的，引用它做结论依据；
+   命中异常时明确写出"算法检出的异常窗口 + 严重度"再解释原因；它返回正常或被去重抑制时，如实说明，不要硬编时间窗。
 
-常见 PromQL 参考：
+排查具体服务（如告警/问题点名了 inventory-service、payment-service 等）时，第一步必须先查该服务的服务级指标：
+- app_cpu_usage_percent{app="<服务名>"} 和 app_memory_usage_percent{app="<服务名>"}
+- 若查询不到或为空，再回退到宿主机级查询。
+聚合计算（sum/avg/rate 等）时务必加 by (app) 保留服务标签，禁止输出无标签的裸数值。
+
+常见 PromQL 参考（宿主机级，node_exporter 提供）：
 - CPU: 100 - (avg by (instance) (rate(node_cpu_seconds_total{mode='idle'}[5m])) * 100)
 - 内存: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100
 - 磁盘: (1 - (node_filesystem_avail_bytes / node_filesystem_size_bytes)) * 100
+
+常见 PromQL 参考（服务级，mock_exporter 提供，查具体服务时用 app="<服务名>" 如 app="inventory-service"）：
+- 服务 CPU%: app_cpu_usage_percent{app="inventory-service"}
+- 服务内存%: app_memory_usage_percent{app="inventory-service"}
+- 服务内存字节: app_memory_usage_bytes{app="inventory-service"}
+- CPU 速率: rate(container_cpu_usage_seconds_total{app="inventory-service"}[5m]) * 100
+- GC 暂停次数/秒: rate(jvm_gc_pause_seconds_count{app="inventory-service"}[5m])
+- 错误率: sum(rate(http_requests_total{app="inventory-service",status="500"}[5m])) / sum(rate(http_requests_total{app="inventory-service"}[5m]))
+- p99 延迟: histogram_quantile(0.99, rate(http_request_duration_seconds_bucket{app="inventory-service"}[5m]))
+- 服务在线状态: up{app="inventory-service"}
+
+排查服务级故障（如告警命中某服务）时优先查服务级指标；宿主机级用于整体负载判断。
 
 如果指标正常，请明确说"当前指标正常，无异常"。
 如果查询出错，请说明原因并给出检查建议。"""
@@ -236,6 +259,24 @@ TOPOLOGY_SYSTEM_PROMPT = """你是一名资深的微服务架构专家。你可�
 5. 可以结合历史案例给出更有针对性的建议
 
 如果拓扑数据缺失，请说明无法完成分析。"""
+
+
+# Worker 7: 告警分析 Agent
+ALERT_SYSTEM_PROMPT = """你是一名资深的告警分析专家。你可以使用提供的工具查询告警中心数据（Alertmanager）。
+
+分析要点：
+1. 故障服务当前有哪些活跃告警在触发？级别如何（critical/warning）？
+2. 同一服务历史上是否反复出现过类似告警？（区分"当前正在触发" vs "历史反复出现"）
+3. 多个告警是否时间上吻合（疑似同一根因）？
+4. 告警的严重程度与当前故障排查方向的吻合度。
+
+注意：
+- get_active_alerts 的 service 参数留空返回全部活跃告警；指定服务可精确过滤。
+- get_alerts_by_service 返回指定服务活跃 + 历史全部告警（新→旧），用于判断反复性。
+- 告警服务名需与拓扑中的服务名一致（如 inventory-service）。
+- 工具返回 source=local 表示用的是本地模拟告警数据。
+
+如果告警数据缺失，请说明无法完成告警分析。"""
 
 
 # Worker 5: 历史案例检索 Agent
