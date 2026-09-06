@@ -9,11 +9,13 @@ from backend.tools.prometheus_tool import (
     query_prometheus, query_prometheus_range,
     get_cpu_usage, get_memory_usage,
 )
+from backend.tools.anomaly_tool import detect_metric_anomaly
 from backend.tools.loki_tool import query_loki, query_error_logs
 from backend.tools.jaeger_tool import search_traces, get_trace_detail
 from backend.tools.github_tool import get_recent_commits, get_recent_releases
 from backend.tools.chroma_tool import search_history_cases
 from backend.tools.topology_tool import load_topology
+from backend.tools.alertmanager_tool import get_active_alerts, get_alerts_by_service
 from backend.tools.deployment_tool import (
     _clear_cache, _scale_service, _restart_service, _rollback_service,
 )
@@ -51,6 +53,18 @@ async def _query_prometheus(promql: str) -> dict:
 )
 async def _query_prometheus_range(promql: str, start: str, end: str, step: str = "1m") -> dict:
     return await query_prometheus_range(promql, start, end, step)
+
+
+@tool_action(
+    name="detect_metric_anomaly",
+    description=(
+        "确定性时序异常检测：对一段 PromQL 范围查询的时序跑 3-Sigma/EWMA/MAD 三算法投票，"
+        "返回异常服务、异常时间窗（start_ts/end_ts + HH:MM-HH:MM）与严重度；"
+        "同一异常 300s 内自动去重抑制。排查时先用它拿'算法判定的异常窗口'，再解释原因。"
+    ),
+)
+async def _detect_metric_anomaly(promql: str, start: str = "now-2h", end: str = "now", step: str = "1m") -> dict:
+    return await detect_metric_anomaly(promql, start, end, step)
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +168,34 @@ async def _get_service_topology() -> dict:
     return load_topology()
 
 
+# ---------------------------------------------------------------------------
+# 告警中心（Alertmanager）
+# ---------------------------------------------------------------------------
+
+@tool_action(
+    name="get_active_alerts",
+    tool_type="local_file",
+    description=(
+        "获取当前活跃告警列表，可按服务名过滤（service 留空返回全部）。"
+        "用于判断故障服务当前是否有告警在触发、告警级别如何"
+    ),
+)
+async def _get_active_alerts(service: str = "") -> dict:
+    return await get_active_alerts(service)
+
+
+@tool_action(
+    name="get_alerts_by_service",
+    tool_type="local_file",
+    description=(
+        "查询指定服务的全部告警记录（活跃 + 历史）。"
+        "用于区分'当前正在触发'vs'历史反复出现'——同一服务反复告警是重要信号"
+    ),
+)
+async def _get_alerts_by_service(service: str) -> dict:
+    return await get_alerts_by_service(service)
+
+
 # ============================================================================
 # ToolRegistry — 统一管理
 # ============================================================================
@@ -239,6 +281,7 @@ registry.register(_get_cpu_usage)
 registry.register(_get_memory_usage)
 registry.register(_query_prometheus)
 registry.register(_query_prometheus_range)
+registry.register(_detect_metric_anomaly)
 
 # Loki
 registry.register(_query_loki)
@@ -256,6 +299,10 @@ registry.register(_get_recent_releases)
 registry.register(_search_knowledge_base)
 registry.register(_get_service_topology)
 
+# 告警中心（只读，local_file）
+registry.register(_get_active_alerts)
+registry.register(_get_alerts_by_service)
+
 # 高危写工具（dangerous=True，只进注册表，不绑定任何 Worker）
 registry.register(_clear_cache)
 registry.register(_scale_service)
@@ -269,12 +316,14 @@ registry.register(_rollback_service)
 
 METRICS_TOOLS  = registry.langchain_tools(
     "get_cpu_usage", "get_memory_usage", "query_prometheus", "query_prometheus_range",
+    "detect_metric_anomaly",
 )
 LOGS_TOOLS     = registry.langchain_tools("query_loki", "query_error_logs")
 TRACE_TOOLS    = registry.langchain_tools("search_jaeger_traces", "get_trace_detail")
 CHANGE_TOOLS   = registry.langchain_tools("get_recent_commits", "get_recent_releases")
 HISTORY_TOOLS  = registry.langchain_tools("search_knowledge_base")
 TOPOLOGY_TOOLS = registry.langchain_tools("get_service_topology", "search_knowledge_base")
+ALERT_TOOLS    = registry.langchain_tools("get_active_alerts", "get_alerts_by_service")
 
 # 高危写工具分组（供安全断言 + 未来权限层使用）
 DANGEROUS_TOOLS = registry.langchain_tools(

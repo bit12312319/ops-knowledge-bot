@@ -2,6 +2,7 @@
 
 from backend.tools.anomaly_tool import parse_range_result, analyze_vectors
 from backend.tools.anomaly_detection import FingerprintWindow
+from backend.tools.registry import registry, METRICS_TOOLS
 
 
 def _range_json():
@@ -69,3 +70,13 @@ def test_no_fingerprint_keeps_every_call():
     b = analyze_vectors(vectors)[0]
     assert a["anomalous"] is True and b["anomalous"] is True
     assert b["dedup"] is False
+
+
+def test_detect_metric_anomaly_registered_and_readonly():
+    assert "detect_metric_anomaly" in registry
+    assert registry.get("detect_metric_anomaly").dangerous is False
+
+
+def test_detect_metric_anomaly_in_metrics_tools():
+    names = [t.name for t in METRICS_TOOLS]
+    assert "detect_metric_anomaly" in names
