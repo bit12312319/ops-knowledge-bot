@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/license-MIT-green" alt="MIT">
 </p>
 
-<p align="center"><strong>企业级多 Agent 协作运维诊断系统</strong> —— Supervisor 编排 6 个专业 Agent，覆盖指标、日志、链路、变更、历史案例、资源拓扑六大维度，实现运维故障的自动排查与根因分析。</p>
+<p align="center"><strong>企业级多 Agent 协作运维诊断系统</strong> —— Supervisor（LangGraph）编排 7 个专业 Agent，覆盖指标、日志、链路、变更、历史案例、资源拓扑、告警七大维度，实现运维故障的自动排查与根因分析；结论经 AMP 证据链可溯源，高危动作走 L0/L1/L2 分级 + dry-run + 爆炸半径门禁。</p>
 
 ---
 
@@ -69,7 +69,9 @@ graph TB
 - **错误降级韧性**：Worker 级 try/except + 全局降级标记，部分系统不可达时其余 Worker 继续执行
 - **真实 + 模拟数据分层**：Prometheus 真实指标 + Loki/Jaeger 模拟故障数据 + GitHub 真实 API + 自建 1000+ 条运维案例知识库
 - **双 LLM 提供商**：OpenAI / DeepSeek 一键切换，配置文件驱动
-- **人在回路**：变更回滚等破坏性操作建议前暂停等待人工批准（LangGraph `interrupt_before`）
+- **人在回路（L0/L1/L2 + dry-run）**：高危写操作与排查只读工具分层隔离；按风险确定性分级——低风险自动执行、中高风险经 LangGraph `interrupt()` 冻结等人工审批。审批载荷附 **dry-run 字段级预演**（将发生哪些变更）与 **爆炸半径**（按拓扑受影响服务数）；批准后真实执行 + 重查观测回验，拒绝带原因自动重规划，断点可续跑
+- **确定性异常检测**：`detect_metric_anomaly` 3-Sigma/EWMA/MAD 三算法投票，输出异常时间窗 + 严重度，指纹去重防告警刷屏（合成注入评测：检出 20/20、正常 0 误报）
+- **服务依赖图影响面**：`analyze_service_impact` 基于依赖图（Neo4j / 内存兜底）BFS 反查上游候选、下游影响面与传播链，供排查引用并复用为高危动作爆炸半径
 
 ---
 
@@ -85,7 +87,7 @@ graph TB
 | **嵌入模型** | `BAAI/bge-m3`（1024 维，中英双语） |
 | **混合检索** | `rank_bm25` + jieba 分词 + RRF 融合 |
 | **重排序** | `BAAI/bge-reranker-v2-m3`（Cross-Encoder） |
-| **外部系统** | Prometheus · Loki · Jaeger · GitHub REST API |
+| **外部系统** | Prometheus · Loki · Jaeger · GitHub REST API · Neo4j（服务依赖图，可降级内存） |
 | **容器化** | Docker Compose |
 
 ---
@@ -102,7 +104,7 @@ graph TB
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/your-org/ops-knowledge-bot.git
+git clone https://github.com/bit12312319/ops-knowledge-bot.git
 cd ops-knowledge-bot
 
 # 2. 创建虚拟环境 + 安装依赖
@@ -121,7 +123,8 @@ cp .env.example .env
 ### 启动
 
 ```bash
-# 1. 启动 Docker 基础设施（Prometheus + Loki + Jaeger）
+# 1. 启动 Docker 基础设施（Prometheus + Loki + Jaeger + Neo4j + mock exporter）
+#    Neo4j（服务依赖图，analyze_service_impact 真库后端）可选：不起时自动降级内存图
 docker-compose up -d
 
 # 2. 导入知识库到 ChromaDB（首次运行，BGE-M3 模型会下载 ~1.3GB）
@@ -243,7 +246,7 @@ sequenceDiagram
 | **SSE 流式推送** | LangGraph `astream_events` → SSE → 前端 `EventSource`，15s 心跳防断连 |
 | **错误降级** | Worker 级 try/except + `degraded_workers` 标记 + 全失败 bailout |
 | **双 LLM 提供商** | 环境变量 `LLM_PROVIDER` 切换，`ChatOpenAI` 统一接口兼容 OpenAI 和 DeepSeek |
-| **人在回路** | `interrupt_before` 机制，操作建议类输出前暂停等待人工确认 |
+| **人在回路** | LangGraph `interrupt()` 动态冻结 + `Command(resume=...)` 断点续跑；L0 低风险自动 / L1 中风险人工确认 / L2 高风险审批，审批载荷含 dry-run 预演 + 爆炸半径 |
 | **配置驱动** | 全部外部依赖通过 `.env` 和 `Settings` 类管理 |
 
 ---
