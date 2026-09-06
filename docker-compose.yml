@@ -22,6 +22,15 @@ services:
       - "9100:9100"
     restart: unless-stopped
 
+  # mock 指标导出器：暴露模拟服务的 CPU/内存/GC/延迟/错误率指标（app= 标签），
+  # 让 metrics agent 在模拟故障排查中能查到指标证据（case_001 OOM / case_002 CPU）
+  mock_exporter:
+    build: ./docker/mock-exporter
+    container_name: ops-mock-exporter
+    ports:
+      - "9600:9600"
+    restart: unless-stopped
+
   loki:
     image: grafana/loki:latest
     container_name: ops-loki
@@ -46,6 +55,22 @@ services:
       - SPAN_STORAGE_TYPE=memory
     restart: unless-stopped
 
+  # 服务拓扑知识图谱（Neo4j）：承载依赖图，供 analyze_service_impact 做 Cypher 多跳查询。
+  # 缺省降级内存图（graph_store），Neo4j 不可达不影响离线测试/演示。
+  neo4j:
+    image: neo4j:5
+    container_name: ops-neo4j
+    ports:
+      - "7474:7474"   # Browser
+      - "7687:7687"   # Bolt
+    environment:
+      - NEO4J_AUTH=neo4j/aiops_password
+      - NEO4J_server_memory_heap_max__size=512m
+    volumes:
+      - neo4j_data:/data
+    restart: unless-stopped
+
 volumes:
   prometheus_data:
   loki_data:
+  neo4j_data:

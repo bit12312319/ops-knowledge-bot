@@ -19,6 +19,11 @@ class Settings:
     DEEPSEEK_MODEL: str = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
     DEEPSEEK_BASE_URL: str = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
 
+    # Kimi（Moonshot）—— OpenAI 兼容接口
+    KIMI_API_KEY: str = os.getenv("KIMI_API_KEY", "")
+    KIMI_MODEL: str = os.getenv("KIMI_MODEL", "moonshot-v1-32k")
+    KIMI_BASE_URL: str = os.getenv("KIMI_BASE_URL", "https://api.moonshot.cn/v1")
+
     # 兜底改写快模型（Qwen turbo 档）：便宜 + 快，用于口语化 query 改写。
     # 未配置 QWEN_API_KEY 时 rewrite_llm 退回主模型，软兜底功能仍可用。
     QWEN_API_KEY: str = os.getenv("QWEN_API_KEY", "")
@@ -27,21 +32,39 @@ class Settings:
 
     @property
     def llm_api_key(self) -> str:
-        return self.DEEPSEEK_API_KEY if self.LLM_PROVIDER == "deepseek" else self.OPENAI_API_KEY
+        if self.LLM_PROVIDER == "deepseek":
+            return self.DEEPSEEK_API_KEY
+        if self.LLM_PROVIDER == "kimi":
+            return self.KIMI_API_KEY
+        return self.OPENAI_API_KEY
 
     @property
     def llm_model(self) -> str:
-        return self.DEEPSEEK_MODEL if self.LLM_PROVIDER == "deepseek" else self.OPENAI_MODEL
+        if self.LLM_PROVIDER == "deepseek":
+            return self.DEEPSEEK_MODEL
+        if self.LLM_PROVIDER == "kimi":
+            return self.KIMI_MODEL
+        return self.OPENAI_MODEL
 
     @property
     def llm_base_url(self) -> str:
-        return self.DEEPSEEK_BASE_URL if self.LLM_PROVIDER == "deepseek" else self.OPENAI_BASE_URL
+        if self.LLM_PROVIDER == "deepseek":
+            return self.DEEPSEEK_BASE_URL
+        if self.LLM_PROVIDER == "kimi":
+            return self.KIMI_BASE_URL
+        return self.OPENAI_BASE_URL
 
     # 外部服务
     PROMETHEUS_URL: str = os.getenv("PROMETHEUS_URL", "http://localhost:9090")
     LOKI_URL: str = os.getenv("LOKI_URL", "http://localhost:3100")
     # Jaeger HTTP 查询 API 端口是 16686（16685 是 gRPC 端口，HTTP 请求会 502）
     JAEGER_URL: str = os.getenv("JAEGER_URL", "http://localhost:16686")
+
+    # 服务拓扑知识图谱（Neo4j）。URI 为空 → graph_store 用内存图（离线测试/演示默认）；
+    # 设置 NEO4J_URI（如 bolt://localhost:7687）且可连 → analyze_service_impact 走真实 Cypher。
+    NEO4J_URI: str = os.getenv("NEO4J_URI", "")
+    NEO4J_USER: str = os.getenv("NEO4J_USER", "neo4j")
+    NEO4J_PASSWORD: str = os.getenv("NEO4J_PASSWORD", "aiops_password")
 
     # ChromaDB
     CHROMA_PERSIST_DIR: str = os.getenv("CHROMA_PERSIST_DIR", str(BASE_DIR / "backend" / "data" / "chroma_db"))
