@@ -4,6 +4,7 @@
 class ToolErrorCode:
     """错误码常量，注入到 _run() 返回的 JSON 的 error_type 字段"""
     TIMEOUT = "timeout"
+    CIRCUIT_OPEN = "circuit_open"
     UNKNOWN = "unknown"
 
 

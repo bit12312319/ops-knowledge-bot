@@ -30,6 +30,7 @@ def _clear_tool_cache():
 
     yield
     base_mod._tool_cache.clear()
+    base_mod.reset_breakers()
     call_log.clear()
     clear_msg_registry()
 

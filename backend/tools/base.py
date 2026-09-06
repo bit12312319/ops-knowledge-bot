@@ -27,6 +27,68 @@ MAX_RESULT_LENGTH = 4000
 _tool_cache = ShortTTLCache(ttl=settings.TOOL_CACHE_TTL)
 
 
+class CircuitBreaker:
+    """工具层熔断器（CLOSED / OPEN / HALF_OPEN）——防"持续失败仍反复撞下游"。
+
+    区别于 retry/降级：当某工具连续 failure_threshold 次整次调用失败后进入 OPEN，
+    在 open_window 内直接短路（不再调下游，快速返回降级文案）；冷却期后 HALF_OPEN
+    放一次探测流量，成功转 CLOSED、失败重新 OPEN。危险写工具旁路（见 breaker_for）。
+    """
+
+    def __init__(self, failure_threshold: int = 3, open_window: float = 30.0,
+                 name: str = ""):
+        self.failure_threshold = failure_threshold
+        self.open_window = open_window
+        self.name = name
+        self.state = "closed"          # closed | open | half_open
+        self.failures = 0
+        self.opened_at = 0.0
+
+    def allow(self, now: float | None = None) -> bool:
+        """本次调用能否放行。OPEN 且冷却期未过 → False（短路）；冷却期过 → 转 HALF_OPEN 放探测。"""
+        now = time.time() if now is None else now
+        if self.state == "open":
+            if now - self.opened_at >= self.open_window:
+                self.state = "half_open"
+                return True
+            return False
+        return True
+
+    def on_success(self) -> None:
+        self.failures = 0
+        self.state = "closed"
+
+    def on_failure(self, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if self.state == "half_open":       # 探测失败 → 重新 OPEN
+            self.state = "open"
+            self.opened_at = now
+            self.failures = 1
+            return
+        self.failures += 1
+        if self.failures >= self.failure_threshold:
+            self.state = "open"
+            self.opened_at = now
+
+
+# 按工具名维护熔断器。危险写工具返回 None（短路会静默跳过已批准的写操作，绝不接受）。
+_BREAKERS: dict[str, CircuitBreaker] = {}
+
+
+def breaker_for(name: str, dangerous: bool = False) -> CircuitBreaker | None:
+    if dangerous:
+        return None
+    b = _BREAKERS.get(name)
+    if b is None:
+        b = _BREAKERS[name] = CircuitBreaker(name=name)
+    return b
+
+
+def reset_breakers() -> None:
+    """测试隔离：清空全部熔断器状态。"""
+    _BREAKERS.clear()
+
+
 @dataclass
 class ToolConfig:
     """工具配置
@@ -116,6 +178,16 @@ class BaseTool(ABC):
                 logger.debug("[%s] 命中短缓存 (ttl=%.1fs)", self.name, _tool_cache.ttl)
                 return cached
 
+        # 熔断器：OPEN 且冷却期内 → 短路，不再调下游（危险写工具无熔断器）
+        breaker = breaker_for(self.name, self.dangerous)
+        if breaker is not None and not breaker.allow():
+            logger.warning("[%s] 熔断保护：短路跳过调用（冷却期内）", self.name)
+            return json.dumps(
+                {"error": f"熔断保护: {self.name} 连续失败已短路，冷却期内跳过调用", "tool": self.name,
+                 "error_type": ToolErrorCode.CIRCUIT_OPEN},
+                ensure_ascii=False,
+            )
+
         # call_id 全链路：每次真实工具调用分配唯一 ID，记录到会话级 call_log，
         # signal_extract 生成 AMP 消息时写入 references，实现工具层 → 证据层可追溯。
         from backend.amp.call_log import call_log, get_context
@@ -135,6 +207,8 @@ class BaseTool(ABC):
                     timeout=self.config.timeout,
                 )
                 result_str = self._serialize_result(result)
+                if breaker is not None:
+                    breaker.on_success()
                 if not self.dangerous:
                     _tool_cache.set(cache_key, result_str)  # 只缓存成功结果（写工具不缓存）
                 call_log.record(
@@ -169,6 +243,8 @@ class BaseTool(ABC):
             call_id, self.name, args_preview, error_json,
             time.monotonic() - t_start, "error", worker, round_no,
         )
+        if breaker is not None:
+            breaker.on_failure()
         return error_json
 
     # ------------------------------------------------------------------
