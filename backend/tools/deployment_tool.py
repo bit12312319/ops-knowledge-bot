@@ -1,9 +1,11 @@
-"""高危写工具 —— 模拟部署状态（deployment_state.json）的写操作。
+"""高危写工具 —— 模拟部署状态（deployment_state.json）的写操作 + dry-run 只读预演。
 
 边界（诚实标注）：
 - 只改 backend/data/deployment_state.json（模拟部署环境），绝不触碰真实 Docker/系统。
 - 真实环境只需替换各工具内部实现为 Docker/CI 接口，签名不变。
 - 验证重查真实观测（verify_recovery 在 supervisor 层），工具本身只写模拟状态。
+- dry_run_action 是"审批前的字段级预演"：纯读 + 内存 diff，绝不写盘。
+  用测试保证"预演预测的变更 == 真执行落盘的变更"（防预演与真实两套逻辑漂移）。
 """
 
 import json
@@ -121,3 +123,56 @@ async def _rollback_service(service: str, commit_id: str) -> str:
     state[service]["status"] = "healthy"
     save_deployment_state(state)
     return f"[模拟执行] 已对 {service} 执行回滚：{old} → {commit_id}，状态 healthy。"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def dry_run_action(action: dict) -> dict:
+    """审批前的字段级预演（只读，绝不写盘）。
+
+    在内存里按各动作的字段语义算出"若批准将发生哪些变更"（[{service,field,old,new}]），
+    供审批/前端在工程师点批准前查看。校验失败返回 ok=False + error（fail-fast，不等执行才报）。
+
+    Returns: {"ok": bool, "error": str, "changes": list[dict]}
+    """
+    atype = action.get("action_type", "")
+    svc = action.get("target_service", "")
+    if atype not in ACTION_RISK or not svc:
+        return {"ok": False, "error": "动作类型或目标服务缺失", "changes": []}
+
+    state = load_deployment_state()
+    if svc not in state:
+        return {"ok": False, "error": f"部署状态中不存在服务 {svc}，无法执行。", "changes": []}
+
+    if atype == "rollback_service":
+        commit_id = action.get("commit_id", "")
+        if commit_id != state[svc].get("previous_commit"):
+            return {"ok": False, "error": f"commit_id {commit_id} 与该服务上一版本不符，拒绝回滚。", "changes": []}
+        changes = [
+            {"service": svc, "field": "current_commit",
+             "old": state[svc].get("current_commit"), "new": commit_id},
+            {"service": svc, "field": "status", "old": state[svc].get("status"), "new": "healthy"},
+        ]
+    elif atype == "restart_service":
+        changes = [
+            {"service": svc, "field": "deployed_at", "old": state[svc].get("deployed_at"), "new": _now_iso()},
+            {"service": svc, "field": "status", "old": state[svc].get("status"), "new": "healthy"},
+        ]
+    elif atype == "scale_service":
+        replicas = action.get("replicas")
+        if type(replicas) is not int or replicas < 1:
+            return {"ok": False, "error": "replicas 必须为正整数。", "changes": []}
+        changes = [
+            {"service": svc, "field": "replicas", "old": state[svc].get("replicas"), "new": replicas},
+            {"service": svc, "field": "status", "old": state[svc].get("status"), "new": "healthy"},
+        ]
+    elif atype == "clear_cache":
+        changes = [
+            {"service": svc, "field": "cache_cleared_at", "old": state[svc].get("cache_cleared_at"), "new": _now_iso()},
+        ]
+    else:
+        return {"ok": False, "error": "未知动作类型。", "changes": []}
+
+    return {"ok": True, "error": "", "changes": changes}
